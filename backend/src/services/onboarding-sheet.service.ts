@@ -1,5 +1,5 @@
 import { Types } from 'mongoose';
-import { OnboardingAuth, IOnboardingAuth } from '../db/models/onboarding-auth.model';
+import { OnboardingAuth, IOnboardingAuth, employmentTypeLabel } from '../db/models/onboarding-auth.model';
 import { OnboardingData, IOnboardingData } from '../db/models/onboarding-data.model';
 import { IUser } from '../db/models/user.model';
 import { Doc, IDoc } from '../db/models/doc.model';
@@ -44,6 +44,7 @@ export const SHEET_COLUMNS: Column[] = [
   { header: 'Submitted At', value: ({ data }) => (data.submittedAt ? new Date(data.submittedAt).toISOString() : '') },
   { header: 'Company', value: ({ auth }) => auth.company },
   { header: 'Location', value: ({ auth }) => auth.location },
+  { header: 'Employment Type', value: ({ auth }) => employmentTypeLabel(auth) },
   { header: 'Account Email', value: ({ user }) => user?.email ?? '' },
 
   { header: 'First Name', value: ({ data }) => data.firstName ?? splitFullName(data.fullName).first },

@@ -7,7 +7,16 @@ import multer from 'multer';
 import { GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { User, IUser } from '../db/models/user.model';
-import { OnboardingAuth, IOnboardingAuth, OfficeLocation, Company, Department, OnboardingExpiryReason } from '../db/models/onboarding-auth.model';
+import {
+  OnboardingAuth,
+  IOnboardingAuth,
+  OfficeLocation,
+  Company,
+  Department,
+  EmploymentType,
+  employmentTypeOf,
+  OnboardingExpiryReason,
+} from '../db/models/onboarding-auth.model';
 import { OnboardingData } from '../db/models/onboarding-data.model';
 import { Doc } from '../db/models/doc.model';
 import { AdminLoginOtp } from '../db/models/admin-login-otp.model';
@@ -302,11 +311,12 @@ router.post('/create-user', requireAdminAuth, requirePermission(Permission.Manag
 });
 
 router.post('/register-onboarding', requireAdminAuth, requirePermission(Permission.ManageOnboardings), async (req: Request, res: Response) => {
-  const { userId, ttl, location, department, company, cc, bcc, extraContent, extraContentMarkdown, expirationDate, attachmentIds, sheetId, driveId, extraFields, title } = req.body as {
+  const { userId, ttl, location, department, employmentType, company, cc, bcc, extraContent, extraContentMarkdown, expirationDate, attachmentIds, sheetId, driveId, extraFields, title } = req.body as {
     userId?: string;
     ttl?: number;
     location?: string;
     department?: string;
+    employmentType?: string;
     company?: string;
     cc?: string | string[];
     bcc?: string | string[];
@@ -346,6 +356,12 @@ router.post('/register-onboarding', requireAdminAuth, requirePermission(Permissi
   const validDepartments = Object.values(Department);
   if (!department || !validDepartments.includes(department as Department)) {
     res.status(400).json({ error: 'department is required.', validDepartments });
+    return;
+  }
+
+  const validEmploymentTypes = Object.values(EmploymentType);
+  if (!employmentType || !validEmploymentTypes.includes(employmentType as EmploymentType)) {
+    res.status(400).json({ error: 'employmentType is required.', validEmploymentTypes });
     return;
   }
 
@@ -421,6 +437,7 @@ router.post('/register-onboarding', requireAdminAuth, requirePermission(Permissi
       ttl,
       location: location as OfficeLocation,
       department: department as Department,
+      employmentType: employmentType as EmploymentType,
       company: company as Company,
       expirationDate: parsedExpirationDate,
       cc: toArray(cc),
@@ -3020,6 +3037,7 @@ router.get('/onboardings', requireAdminAuth, requirePermission(Permission.ViewOn
           fullName: user ? `${user.firstName} ${user.lastName}` : null,
           email: user ? user.email : null,
           location: auth.location,
+          employmentType: employmentTypeOf(auth),
           company: auth.company,
           status: computeStatus(auth),
           expiredReason: auth.expiredReason ?? null,
@@ -3099,6 +3117,7 @@ router.get('/onboardings/:id/data', requireAdminAuth, requirePermission(Permissi
         ? { id: (user._id as object).toString(), fullName: `${user.firstName} ${user.lastName}`, email: user.email }
         : null,
       location: auth.location,
+      employmentType: employmentTypeOf(auth),
       company: auth.company,
       expired: auth.expired,
       expiredReason: auth.expiredReason ?? null,
@@ -3261,6 +3280,7 @@ router.get('/onboardings/:id/progress', requireAdminAuth, requirePermission(Perm
       user: user ? { fullName: `${user.firstName} ${user.lastName}`, email: user.email } : null,
       company: auth.company,
       location: auth.location,
+      employmentType: employmentTypeOf(auth),
 
       opened: !!auth.lastVerified,
       lastVerifiedAt: auth.lastVerified ?? null,
@@ -3399,6 +3419,7 @@ router.get('/onboardings/:id/register-data', requireAdminAuth, requirePermission
       company: auth.company,
       location: auth.location,
       department: auth.department ?? null,
+      employmentType: employmentTypeOf(auth),
       ttl: auth.ttl,
       cc: auth.cc ?? null,
       bcc: auth.bcc ?? null,

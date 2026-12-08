@@ -43,8 +43,8 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap"></noscript>
 
-  <link rel="stylesheet" href="css/styles.css?v=1794909560">
-  <link rel="stylesheet" href="css/accessibility.css?v=1794909560">
+  <link rel="stylesheet" href="css/styles.css?v=1796661746">
+  <link rel="stylesheet" href="css/accessibility.css?v=1796661746">
 
   <style>
     html, body {
@@ -910,6 +910,10 @@
       gap: 24px;
     }
 
+    [data-employment][hidden] {
+      display: none !important;
+    }
+
     [data-location] {
       display: none !important;
     }
@@ -1743,7 +1747,7 @@
             <button type="button" class="mission-tab" data-step="1"><span class="mission-tab-number"><span>02</span><span class="mission-status-dot"></span></span> Personal Information<span class="mission-progress-count" hidden></span></button>
             <button type="button" class="mission-tab" data-step="2"><span class="mission-tab-number"><span>03</span><span class="mission-status-dot"></span></span> Family<span class="mission-progress-count" hidden></span></button>
             <button type="button" class="mission-tab" data-step="3"><span class="mission-tab-number"><span>04</span><span class="mission-status-dot"></span></span> Document Vault<span class="mission-progress-count" hidden></span></button>
-            <button type="button" class="mission-tab" data-step="4"><span class="mission-tab-number"><span>05</span><span class="mission-status-dot"></span></span> Previous Employment<span class="mission-progress-count" hidden></span></button>
+            <button type="button" class="mission-tab" data-step="4" data-employment="full_time"><span class="mission-tab-number"><span>05</span><span class="mission-status-dot"></span></span> Previous Employment<span class="mission-progress-count" hidden></span></button>
             <button type="button" class="mission-tab" data-step="5"><span class="mission-tab-number"><span>06</span><span class="mission-status-dot"></span></span> Payroll Ledger<span class="mission-progress-count" hidden></span></button>
             <button type="button" class="mission-tab" data-step="6"><span class="mission-tab-number"><span>07</span><span class="mission-status-dot"></span></span> Culture Intro<span class="mission-progress-count" hidden></span></button>
             <button type="button" class="mission-tab" data-step="7"><span class="mission-tab-number"><span>08</span><span class="mission-status-dot"></span></span> Final Checkpoint<span class="mission-progress-count" hidden></span></button>
@@ -1873,7 +1877,7 @@
                   <div id="childrenChips" class="children-chips"></div>
                   <p id="childrenError" class="child-modal-error" style="margin-top: 10px;" hidden></p>
                 </div>
-                <div class="insurance-section" style="margin-top: 24px;">
+                <div class="insurance-section" data-employment="full_time" style="margin-top: 24px;">
                   <span class="label" style="margin-bottom: 12px;">Insurance Coverage <span class="required-mark">*</span></span>
                   <div class="radio-group">
                     <label class="radio-row" data-location="gurugram,gift_city,dubai">
@@ -1920,7 +1924,7 @@
               </div>
             </section>
 
-            <section class="step-panel" data-panel="4">
+            <section class="step-panel" data-panel="4" data-employment="full_time">
               <div class="form-panel">
                 <span class="mission-pill">Mission 05 · Employment History</span>
                 <h3>Employment Details</h3>
@@ -1983,7 +1987,7 @@
                     <input type="hidden" name="stay_dates">
                     <span class="field-help">Stay is for a maximum of 14 days.</span>
                   </label>
-                  <label data-location="gurugram"><span>Gym membership <span class="required-mark">*</span></span>
+                  <label data-location="gurugram" data-employment="full_time"><span>Gym membership <span class="required-mark">*</span></span>
                     <select data-required="true" name="gym_membership">
                       <option value="">Select</option>
                       <option value="cult_play">Cult Play - sports only (badminton, TT, swimming, etc.)</option>
@@ -1992,7 +1996,7 @@
                       <option value="none">No membership</option>
                     </select>
                   </label>
-                  <label data-location="gurugram"><span>Preferred t-shirt size <span class="required-mark">*</span></span>
+                  <label data-location="gurugram" data-employment="full_time"><span>Preferred t-shirt size <span class="required-mark">*</span></span>
                     <select data-required="true" name="tshirt_size">
                       <option value="">Select</option>
                       <option value="m">Medium - M</option>
@@ -2166,11 +2170,11 @@
     </div>
   </div>
 
-  <script src="js/vendor/three.min.js?v=1794909560"></script>
-  <script src="js/bundle-b.js?v=1794909560"></script>
-  <script src="js/modal-a11y.js?v=1794909560"></script>
-  <script src="js/country-codes.js?v=1794909560"></script>
-  <script src="js/onboarding-form.js?v=1794909560"></script>
+  <script src="js/vendor/three.min.js?v=1796661746"></script>
+  <script src="js/bundle-b.js?v=1796661746"></script>
+  <script src="js/modal-a11y.js?v=1796661746"></script>
+  <script src="js/country-codes.js?v=1796661746"></script>
+  <script src="js/onboarding-form.js?v=1796661746"></script>
 
 </body>
 </html>

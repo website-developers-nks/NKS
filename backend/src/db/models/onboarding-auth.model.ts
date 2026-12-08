@@ -19,6 +19,24 @@ export enum Department {
   Business = 'business',
 }
 
+export enum EmploymentType {
+  FullTime = 'full_time',
+  Intern = 'intern',
+}
+
+const EMPLOYMENT_TYPE_LABELS: Record<EmploymentType, string> = {
+  [EmploymentType.FullTime]: 'Full-Time Employee',
+  [EmploymentType.Intern]: 'Intern',
+};
+
+export function employmentTypeOf(auth: { employmentType?: EmploymentType }): EmploymentType {
+  return auth.employmentType ?? EmploymentType.FullTime;
+}
+
+export function employmentTypeLabel(auth: { employmentType?: EmploymentType }): string {
+  return EMPLOYMENT_TYPE_LABELS[employmentTypeOf(auth)];
+}
+
 export enum OnboardingExpiryReason {
   TooManyDocUploads = 'too_many_doc_uploads',
   TooManyPresignRequests = 'too_many_presign_requests',
@@ -42,6 +60,7 @@ export interface IOnboardingAuth extends Document {
   completed: boolean;
   location: OfficeLocation;
   department?: Department;
+  employmentType?: EmploymentType;
   docCount: number;
   expired: boolean;
   expiredReason?: OnboardingExpiryReason;
@@ -87,6 +106,7 @@ const OnboardingAuthSchema = new Schema<IOnboardingAuth>(
     completed: { type: Boolean, default: false },
     location: { type: String, enum: Object.values(OfficeLocation), required: true },
     department: { type: String, enum: Object.values(Department) },
+    employmentType: { type: String, enum: Object.values(EmploymentType) },
     docCount: { type: Number, default: 0 },
     expired: { type: Boolean, default: false },
     expiredReason: { type: String, enum: Object.values(OnboardingExpiryReason) },

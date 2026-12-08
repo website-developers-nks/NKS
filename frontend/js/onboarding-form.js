@@ -272,6 +272,34 @@
 
   var currentLocation = 'gurugram';
   var currentDepartment = null;
+  var currentEmploymentType = 'full_time';
+
+  function pad2(n) {
+    return n < 10 ? '0' + n : String(n);
+  }
+
+  function renumberSteps() {
+    var number = 0;
+    panels.forEach(function (panel, i) {
+      if (panel.hidden) return;
+      number += 1;
+      var tabNumber = tabs[i] && tabs[i].querySelector('.mission-tab-number > span:first-child');
+      if (tabNumber) tabNumber.textContent = pad2(number);
+      var pill = panel.querySelector('.mission-pill');
+      if (pill) pill.textContent = pill.textContent.replace(/^Mission \d+/, 'Mission ' + pad2(number));
+    });
+  }
+
+  function applyEmploymentType(type) {
+    currentEmploymentType = type === 'intern' ? 'intern' : 'full_time';
+    Array.prototype.forEach.call(document.querySelectorAll('[data-employment]'), function (el) {
+      el.hidden = el.getAttribute('data-employment').split(',').indexOf(currentEmploymentType) === -1;
+    });
+    renumberSteps();
+    validateInsurance();
+    if (panels[currentStep] && panels[currentStep].hidden) showStep(currentStep);
+    else updateProgress();
+  }
 
   function updateLocationVisibility(location) {
     currentLocation = location;
@@ -358,8 +386,28 @@
     });
   }
 
+  function stepAvailable(i) {
+    return !!panels[i] && !panels[i].hidden;
+  }
+
+  function firstAvailableStep() {
+    for (var i = 0; i < panels.length; i++) if (stepAvailable(i)) return i;
+    return 0;
+  }
+
+  function lastAvailableStep() {
+    for (var i = panels.length - 1; i >= 0; i--) if (stepAvailable(i)) return i;
+    return panels.length - 1;
+  }
+
   function showStep(index, moveFocus) {
-    currentStep = Math.max(0, Math.min(index, panels.length - 1));
+    var target = Math.max(0, Math.min(index, panels.length - 1));
+    if (!stepAvailable(target)) {
+      var direction = target < currentStep ? -1 : 1;
+      while (target >= 0 && target < panels.length && !stepAvailable(target)) target += direction;
+      if (!stepAvailable(target)) target = direction > 0 ? lastAvailableStep() : firstAvailableStep();
+    }
+    currentStep = target;
     localStorage.setItem(STEP_STORAGE_KEY, String(currentStep));
     tabs.forEach(function (tab, i) {
       var active = i === currentStep;
@@ -368,12 +416,12 @@
       else tab.removeAttribute('aria-current');
     });
     panels.forEach(function (panel, i) { panel.classList.toggle('active', i === currentStep); });
-    prevBtn.style.visibility = currentStep === 0 ? 'hidden' : 'visible';
-    var isLastStep = currentStep === panels.length - 1;
+    prevBtn.style.visibility = currentStep === firstAvailableStep() ? 'hidden' : 'visible';
+    var isLastStep = currentStep === lastAvailableStep();
     nextBtn.style.display = isLastStep ? 'none' : 'inline-flex';
     submitBtn.style.display = isLastStep ? 'inline-flex' : 'none';
     updateProgress();
-    if (currentStep === panels.length - 1) buildReview();
+    if (isLastStep) buildReview();
 
     if (moveFocus) {
       var heading = panels[currentStep] && panels[currentStep].querySelector('h3');
@@ -397,6 +445,8 @@
     // Check if field or its parent has data-location and is not visible
     var el = field.closest('[data-location]');
     if (el && !el.classList.contains('location-visible')) return false;
+    var employment = field.closest('[data-employment]');
+    if (employment && employment.hidden) return false;
     var lab = field.closest && field.closest('label');
     if (lab && lab.hidden) return false;
     return true;
@@ -1142,6 +1192,11 @@
   var INSURANCE_PLAN_CHILDREN = 2;
 
   function validateInsurance() {
+    if (currentEmploymentType === 'intern') {
+      setValidationError('insurance_coverage', '');
+      if (insuranceNote) insuranceNote.hidden = true;
+      return;
+    }
     var plan = fieldValue('insurance_coverage');
     var childCount = Array.isArray(childrenData) ? childrenData.length : 0;
     var hasSpouse = fieldValue('marital_status') === 'married' || !!fieldValue('spouse_name');
@@ -2202,6 +2257,7 @@
     // Display the location chip from info and update location-based visibility
     var info = (data && data.info) || {};
     currentDepartment = (info && info.department) || null;
+    applyEmploymentType(info && info.employmentType);
 
     renderMoreInfoFields(info.extraFields, (data && data.extraFieldValues) || {}, (data && data.extraDocs) || {});
     if (info.location && locationChip) {
@@ -3353,6 +3409,7 @@
 
     var location = config.location || 'gurugram';
     currentDepartment = config.department || null;
+    applyEmploymentType(config.employmentType);
 
     renderMoreInfoFields(config.extraFields, {}, {});
     if (locationChip) {

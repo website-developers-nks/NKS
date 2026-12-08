@@ -4,7 +4,13 @@ import { Doc } from '../db/models/doc.model';
 import { ExtraFieldDef, ExtraFieldType } from '../lib/extra-fields';
 import { Readable } from 'stream';
 import { r2, R2_BUCKET } from '../lib/r2';
-import { OnboardingAuth, OfficeLocation } from '../db/models/onboarding-auth.model';
+import {
+  OnboardingAuth,
+  OfficeLocation,
+  EmploymentType,
+  employmentTypeOf,
+  employmentTypeLabel,
+} from '../db/models/onboarding-auth.model';
 import { OnboardingData } from '../db/models/onboarding-data.model';
 import { IDoc } from '../db/models/doc.model';
 import { IUser } from '../db/models/user.model';
@@ -159,6 +165,7 @@ function renderHtml(opts: {
   fullName: string;
   email: string;
   location: string;
+  employmentType: string;
   company: string;
   submittedAt: string;
   fieldRows: string[];
@@ -190,7 +197,7 @@ function renderHtml(opts: {
 <body>
   <div class="container">
     <h1>${escapeHtml(opts.fullName)}</h1>
-    <p class="subtitle">${escapeHtml(opts.email)} · ${escapeHtml(opts.location)} · ${escapeHtml(opts.company)} · Submitted ${escapeHtml(opts.submittedAt)}</p>
+    <p class="subtitle">${escapeHtml(opts.email)} · ${escapeHtml(opts.location)} · ${escapeHtml(opts.employmentType)} · ${escapeHtml(opts.company)} · Submitted ${escapeHtml(opts.submittedAt)}</p>
 
     <h2>Details</h2>
     <div class="grid">${opts.fieldRows.join('')}</div>
@@ -222,9 +229,12 @@ export async function buildOnboardingExportHtml(authId: string): Promise<Onboard
   const fieldLabels = isSingapore ? { ...FIELD_LABELS, ...SINGAPORE_FIELD_LABELS } : FIELD_LABELS;
   const docLabels = isSingapore ? { ...DOC_LABELS, ...SINGAPORE_DOC_LABELS } : DOC_LABELS;
 
+  const isIntern = employmentTypeOf(auth) === EmploymentType.Intern;
+
   const fieldRows: string[] = [];
   Object.keys(fieldLabels).forEach((key) => {
     if (isSingapore && key === 'preferredDob') return;
+    if (isIntern && key === 'insuranceCoverage') return;
     const raw = record[key];
     const value = DATE_FIELDS.has(key) ? formatDate(raw) : raw;
     fieldRows.push(fieldRow(fieldLabels[key], value));
@@ -314,6 +324,7 @@ export async function buildOnboardingExportHtml(authId: string): Promise<Onboard
     fullName,
     email: user?.email ?? '',
     location: auth.location,
+    employmentType: employmentTypeLabel(auth),
     company: auth.company,
     submittedAt: record.submittedAt ? new Date(record.submittedAt as string).toLocaleString() : 'Not submitted',
     fieldRows,

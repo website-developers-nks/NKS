@@ -263,6 +263,9 @@
     var LOCATION_LABELS = { gurugram: 'Gurugram', gift_city: 'GIFT City', dubai: 'Dubai', singapore: 'Singapore' };
     function formatLocation(loc) { return LOCATION_LABELS[loc] || loc; }
 
+    var EMPLOYMENT_TYPE_LABELS = { full_time: 'Full-Time Employee', intern: 'Intern' };
+    function formatEmploymentType(type) { return EMPLOYMENT_TYPE_LABELS[type] || EMPLOYMENT_TYPE_LABELS.full_time; }
+
     var EXPIRY_REASON_LABELS = {
       too_many_doc_uploads: 'Too many document uploads',
       too_many_presign_requests: 'Too many presign requests for a document',
@@ -304,6 +307,7 @@
       var metaParts = [];
       if (item.email) metaParts.push(item.email);
       if (item.location) metaParts.push(formatLocation(item.location));
+      metaParts.push(formatEmploymentType(item.employmentType));
       if (item.createdAt) metaParts.push('Registered ' + new Date(item.createdAt).toLocaleDateString());
       if (item.lastReminderAt) {
         metaParts.push('Reminded ' + new Date(item.lastReminderAt).toLocaleDateString() +
@@ -446,6 +450,7 @@
       var summaryParts = [];
       if (data.user) summaryParts.push(data.user.fullName + ' (' + data.user.email + ')');
       if (data.location) summaryParts.push(formatLocation(data.location));
+      summaryParts.push(formatEmploymentType(data.employmentType));
       summaryParts.push(data.status.charAt(0).toUpperCase() + data.status.slice(1));
 
       var summary = document.createElement('p');
@@ -2143,6 +2148,7 @@
       var summaryParts = [];
       if (user) summaryParts.push(user.fullName + ' (' + user.email + ')');
       if (data.location) summaryParts.push(formatLocation(data.location));
+      summaryParts.push(formatEmploymentType(data.employmentType));
       if (data.submittedAt) summaryParts.push('Submitted ' + new Date(data.submittedAt).toLocaleString());
       if (data.expired && data.expiredReason) summaryParts.push('Expired: ' + formatExpiryReason(data.expiredReason));
 
@@ -2165,6 +2171,7 @@
 
       Object.keys(FIELD_LABELS).forEach(function (key) {
         if (isSingapore && key === 'preferred_dob') return;
+        if (data.employmentType === 'intern' && key === 'insurance_coverage') return;
         var label = FIELD_LABELS[key];
         if (key === 'passport_number') label = isDubai ? 'Passport Number' : 'Aadhar Number';
         if (isSingapore && SINGAPORE_FIELD_LABELS[key]) label = SINGAPORE_FIELD_LABELS[key];

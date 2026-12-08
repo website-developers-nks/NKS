@@ -3,7 +3,15 @@ import rateLimit from 'express-rate-limit';
 import { Types } from 'mongoose';
 import { verifyOnboardingAuth, sendOnboardingOtp, verifyOnboardingOtp, checkOtpStatus } from '../services/onboarding.service';
 import { syncFormFields } from '../services/sync-form.service';
-import { OnboardingAuth, IOnboardingAuth, OfficeLocation, Department, OnboardingExpiryReason } from '../db/models/onboarding-auth.model';
+import {
+  OnboardingAuth,
+  IOnboardingAuth,
+  OfficeLocation,
+  Department,
+  EmploymentType,
+  employmentTypeOf,
+  OnboardingExpiryReason,
+} from '../db/models/onboarding-auth.model';
 import { OnboardingData, Accommodation, InsuranceCoverage } from '../db/models/onboarding-data.model';
 import { requireOnboardingAuth } from '../middleware/onboarding-auth.middleware';
 import { EmailAddress, getEmailEngineByCompany, getSenderByCompany } from '../email';
@@ -248,6 +256,7 @@ router.get('/submit-data', requireOnboardingAuth, async (req: Request, res: Resp
     const isDubai = location === OfficeLocation.Dubai;
     const isIndia = location === OfficeLocation.Gurugram || location === OfficeLocation.GiftCity;
     const isSingapore = location === OfficeLocation.Singapore;
+    const isIntern = employmentTypeOf(auth.auth) === EmploymentType.Intern;
 
     // Always required
     requireTrue(data.welcomeAck,            'welcome_ack');
@@ -278,15 +287,6 @@ router.get('/submit-data', requireOnboardingAuth, async (req: Request, res: Resp
     requireDoc(data.fathersDob,             'fathers_dob');
     requireStr(data.mothersName,             'mothers_name');
     requireDoc(data.mothersDob,             'mothers_dob');
-    requireDoc(data.insuranceCoverage,             'insurance_coverage');
-    if (data.insuranceCoverage) {
-      const singaporeCover = data.insuranceCoverage === InsuranceCoverage.Yes || data.insuranceCoverage === InsuranceCoverage.No;
-      if (singaporeCover !== isSingapore) missing.push('insurance_coverage');
-    }
-    for (const org of data.orgs ?? []) {
-      if (org.current || org.relievingLetterDoc) continue;
-      missing.push(org.orgId ? orgDocType(org.orgId) : 'orgs');
-    }
 
     // Required for Gurugram / Gift City only - Payroll Ledger (bank details)
     // isn't mandatory in Dubai, since IFSC is an Indian bank code and doesn't apply there.
@@ -313,11 +313,6 @@ router.get('/submit-data', requireOnboardingAuth, async (req: Request, res: Resp
 
     // Required for Dubai only
     if (isDubai) {
-      requireDoc(data.offerLetterDoc,      'offer_letter_doc');
-      requireDoc(data.lastIncrementDoc,    'last_increment_doc');
-      requireDoc(data.salarySlipDoc,       'salary_slip_doc');
-      requireDoc(data.bonusLetterDoc,      'bonus_letter_doc');
-      requireDoc(data.experienceLetterDoc, 'experience_letter_doc');
       requireStr(data.campusName,          'campus_name');
     }
 
@@ -330,8 +325,29 @@ router.get('/submit-data', requireOnboardingAuth, async (req: Request, res: Resp
     }
     if (location === OfficeLocation.Gurugram) {
       requireStr(data.mealPreference, 'meal_preference');
-      requireStr(data.gymMembership, 'gym_membership');
-      requireStr(data.tshirtSize, 'tshirt_size');
+    }
+
+    if (!isIntern) {
+      requireDoc(data.insuranceCoverage, 'insurance_coverage');
+      if (data.insuranceCoverage) {
+        const singaporeCover = data.insuranceCoverage === InsuranceCoverage.Yes || data.insuranceCoverage === InsuranceCoverage.No;
+        if (singaporeCover !== isSingapore) missing.push('insurance_coverage');
+      }
+      for (const org of data.orgs ?? []) {
+        if (org.current || org.relievingLetterDoc) continue;
+        missing.push(org.orgId ? orgDocType(org.orgId) : 'orgs');
+      }
+      if (isDubai) {
+        requireDoc(data.offerLetterDoc,      'offer_letter_doc');
+        requireDoc(data.lastIncrementDoc,    'last_increment_doc');
+        requireDoc(data.salarySlipDoc,       'salary_slip_doc');
+        requireDoc(data.bonusLetterDoc,      'bonus_letter_doc');
+        requireDoc(data.experienceLetterDoc, 'experience_letter_doc');
+      }
+      if (location === OfficeLocation.Gurugram) {
+        requireStr(data.gymMembership, 'gym_membership');
+        requireStr(data.tshirtSize, 'tshirt_size');
+      }
     }
 
     for (const def of req.onboarding!.auth.extraFields ?? []) {
@@ -444,7 +460,12 @@ router.get('/progress-data', requireOnboardingAuth, async (req: Request, res: Re
       res.json({
         fields: {},
         docs: {},
-        info: { location, department: req.onboarding!.auth.department ?? null, extraFields: req.onboarding!.auth.extraFields ?? [] },
+        info: {
+          location,
+          department: req.onboarding!.auth.department ?? null,
+          employmentType: employmentTypeOf(req.onboarding!.auth),
+          extraFields: req.onboarding!.auth.extraFields ?? [],
+        },
         submittedAt: null,
       });
       return;
@@ -547,6 +568,7 @@ router.get('/progress-data', requireOnboardingAuth, async (req: Request, res: Re
       info:{
         location,
         department: req.onboarding!.auth.department ?? null,
+        employmentType: employmentTypeOf(req.onboarding!.auth),
         extraFields: req.onboarding!.auth.extraFields ?? [],
       },
       extraFieldValues: extraValuesFor(req.onboarding!.auth, data.extraFields),
