@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { randomUUID, randomInt } from 'crypto';
 import { Types } from 'mongoose';
 import rateLimit from 'express-rate-limit';
+import { MongoRateLimitStore } from '../lib/mongo-rate-limit-store';
 import sanitizeHtml from 'sanitize-html';
 import multer from 'multer';
 import { GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
@@ -153,6 +154,8 @@ const EXTRA_CONTENT_SANITIZE_OPTIONS: sanitizeHtml.IOptions = {
 };
 
 const loginLimiter = rateLimit({
+  store: new MongoRateLimitStore('admin-login'),
+  passOnStoreError: true,
   windowMs: 15 * 60 * 1000,
   max: 10,
   standardHeaders: true,
