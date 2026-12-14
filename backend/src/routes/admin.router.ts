@@ -1984,12 +1984,25 @@ function parseCompose(body: Record<string, unknown>, personalized: boolean): Com
 
 type Recipient = { _id: unknown; firstName?: string; lastName?: string; email?: string };
 
+function mergeCc(common: string[] | undefined, extra: string[] | undefined, recipient?: string): string[] | undefined {
+  const seen = new Set<string>();
+  const own = recipient?.toLowerCase();
+  const merged = [...(common ?? []), ...(extra ?? [])].filter((address) => {
+    const key = address.trim().toLowerCase();
+    if (!key || key === own || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return merged.length ? merged : undefined;
+}
+
 async function sendSeparately(
   users: Recipient[],
   input: ComposeInput,
   adminId: Types.ObjectId,
   startedAt: number,
   userGroup?: Types.ObjectId,
+  memberCc?: Map<string, string[]>,
 ) {
   const batchId = new Types.ObjectId();
 
@@ -2001,7 +2014,7 @@ async function sendSeparately(
       subtitle: input.subtitle ? fillText(input.subtitle, values) : undefined,
       contentHtml: fillHtml(input.contentHtml, values),
       contentMarkdown: input.contentMarkdown ? fillText(input.contentMarkdown, values) : input.contentMarkdown,
-      cc: input.cc,
+      cc: mergeCc(input.cc, memberCc?.get(String(user._id)), user.email),
       bcc: input.bcc,
       scheduledAt: input.when,
       batchId,
@@ -2118,6 +2131,27 @@ router.post(
 );
 
 const MAX_GROUP_NAME_LENGTH = 80;
+const MAX_CC_PER_MEMBER = 10;
+
+function parseMemberCc(
+  raw: unknown,
+  memberIds: Set<string>,
+): { error: string } | { entries: Map<string, string[]> } {
+  const entries = new Map<string, string[]>();
+  if (raw === undefined || raw === null) return { entries };
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { error: 'memberCc must map members to the people to CC.' };
+
+  for (const [memberId, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!memberIds.has(memberId)) return { error: 'A CC was picked for someone who is not in this group.' };
+    if (!Array.isArray(value)) return { error: 'memberCc must map members to the people to CC.' };
+    const ids = [...new Set(value.map(String))];
+    if (ids.some((id) => !Types.ObjectId.isValid(id))) return { error: 'Invalid user id in CC.' };
+    if (ids.length > MAX_CC_PER_MEMBER) return { error: `Pick at most ${MAX_CC_PER_MEMBER} people to CC for each member.` };
+    if (ids.length) entries.set(memberId, ids);
+  }
+
+  return { entries };
+}
 const MAX_GROUP_DESCRIPTION_LENGTH = 300;
 
 function serializeUserGroup(group: IUserGroup) {
@@ -2166,6 +2200,30 @@ async function findUsersByIds(raw: unknown): Promise<{ error: string; status: nu
 function isDuplicateKey(err: unknown) {
   return (err as { code?: number })?.code === 11000;
 }
+
+router.get(
+  '/user-directory',
+  requireAdminAuth,
+  requirePermission(Permission.ManageUsers, Permission.EmailUsers),
+  async (_req: Request, res: Response) => {
+    try {
+      const users = await User.find({}, { email: 1, firstName: 1, lastName: 1, isAdmin: 1 })
+        .sort({ firstName: 1, lastName: 1 })
+        .collation({ locale: 'en' })
+        .lean();
+      res.json(users.map((user) => ({
+        id: user._id.toString(),
+        email: user.email,
+        firstName: user.firstName,
+        lastName: user.lastName,
+        isAdmin: user.isAdmin,
+      })));
+    } catch (err) {
+      console.error('[admin/user-directory]', err);
+      res.status(500).json({ error: 'Failed to fetch users.' });
+    }
+  },
+);
 
 router.get(
   '/user-groups',
@@ -2419,7 +2477,7 @@ router.post(
   async (req: Request, res: Response) => {
     const startedAt = Date.now();
     const { id } = req.params as { id: string };
-    const { mode, addressing } = req.body as { mode?: string; addressing?: string };
+    const { mode, addressing, memberCc } = req.body as { mode?: string; addressing?: string; memberCc?: unknown };
 
     if (!Types.ObjectId.isValid(id)) {
       res.status(400).json({ error: 'Invalid group id.' });
@@ -2467,8 +2525,31 @@ router.post(
       const adminId = req.admin!._id as Types.ObjectId;
       const groupId = group._id as Types.ObjectId;
 
+      const ccPicks = parseMemberCc(memberCc, new Set(members.map((member) => String(member._id))));
+      if ('error' in ccPicks) {
+        res.status(400).json({ error: ccPicks.error });
+        return;
+      }
+      if (mode === 'combined' && ccPicks.entries.size) {
+        res.status(400).json({ error: 'A different CC for each member only works when each member gets a separate email.' });
+        return;
+      }
+
       if (mode === 'separate') {
-        res.status(201).json(await sendSeparately(members, parsed.input, adminId, startedAt, groupId));
+        const ccUserIds = [...new Set([...ccPicks.entries.values()].flat())];
+        const ccUsers = ccUserIds.length
+          ? await User.find({ _id: { $in: ccUserIds } }, { email: 1 }).lean()
+          : [];
+        if (ccUsers.length !== ccUserIds.length) {
+          res.status(404).json({ error: 'Some of the people picked for CC no longer exist. Reload the page and try again.' });
+          return;
+        }
+        const emailById = new Map(ccUsers.map((user) => [String(user._id), user.email]));
+        const ccByMember = new Map(
+          [...ccPicks.entries].map(([memberId, ids]) => [memberId, ids.map((ccId) => emailById.get(ccId)!)]),
+        );
+
+        res.status(201).json(await sendSeparately(members, parsed.input, adminId, startedAt, groupId, ccByMember));
         return;
       }
 

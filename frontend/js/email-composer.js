@@ -66,6 +66,14 @@
           '<input type="text" id="se-bcc" name="bcc" placeholder="hr@nksecurities.com">' +
           '<p class="markdown-hint" id="se-copy-hint" hidden>Everyone gets their own separate email, so CC and BCC addresses receive a copy of each one.</p>' +
         '</div>' +
+        '<div class="form-group" id="se-member-cc-wrap" hidden>' +
+          '<label class="member-cc-toggle"><input type="checkbox" id="se-member-cc-toggle"><span>CC different people for each member</span></label>' +
+          '<p class="markdown-hint">Pick extra people to copy on each person\'s email, such as their mentor. The CC above is added to every email, whether or not anyone is picked here.</p>' +
+          '<div id="se-member-cc-panel" hidden>' +
+            '<p class="member-cc-summary" id="se-member-cc-summary" aria-live="polite"></p>' +
+            '<div class="member-cc-list" id="se-member-cc-list"></div>' +
+          '</div>' +
+        '</div>' +
         '<div class="form-group">' +
           '<label for="se-template">Template (optional)</label>' +
           '<div class="select-wrapper"><select id="se-template"><option value="" selected>No template</option></select></div>' +
@@ -107,6 +115,7 @@
               '<div class="select-wrapper"><select id="se-preview-as"></select></div>' +
             '</div>' +
             '<p class="preview-subject" id="se-preview-subject"></p>' +
+            '<p class="preview-subject" id="se-preview-cc"></p>' +
             '<div class="markdown-preview-body" id="se-preview-body"></div>' +
           '</div>' +
         '</div>' +
@@ -245,6 +254,12 @@
     var seContent = $('se-content');
     var sePreviewBody = $('se-preview-body');
     var sePreviewSubject = $('se-preview-subject');
+    var sePreviewCc = $('se-preview-cc');
+    var memberCcWrap = $('se-member-cc-wrap');
+    var memberCcToggle = $('se-member-cc-toggle');
+    var memberCcPanel = $('se-member-cc-panel');
+    var memberCcList = $('se-member-cc-list');
+    var memberCcSummary = $('se-member-cc-summary');
     var sePreviewAsWrap = $('se-preview-as-wrap');
     var sePreviewAs = $('se-preview-as');
     var seModeWrap = $('se-mode-wrap');
@@ -305,6 +320,14 @@
       sePreviewSubject.textContent = title
         ? 'Subject: ' + (values ? fillPlaceholders(title, values, false) : title)
         : '';
+
+      var ccList = [].concat(parseEmailListInput($('se-cc').value) || []);
+      if (user && memberCcOn()) {
+        (memberCcPicks[user.id] || []).forEach(function (person) {
+          if (ccList.indexOf(person.email) === -1) ccList.push(person.email);
+        });
+      }
+      sePreviewCc.textContent = ccList.length ? 'CC: ' + ccList.join(', ') : '';
     }
 
     sePreviewAs.addEventListener('change', renderPreview);
@@ -517,6 +540,262 @@
       }
     });
 
+    var MAX_CC_PER_MEMBER = 10;
+    var directory = null;
+    var directoryRequest = null;
+    var memberCcPicks = {};
+    var pickerCount = 0;
+
+    function memberCcOn() {
+      return !!current && current.kind === 'separate' && !memberCcWrap.hidden && memberCcToggle.checked;
+    }
+
+    function loadDirectory() {
+      if (directory) return Promise.resolve(directory);
+      if (!directoryRequest) {
+        directoryRequest = fetch(API_BASE + '/user-directory', {
+          method: 'GET',
+          credentials: 'include',
+          headers: { 'Accept': 'application/json' }
+        })
+          .then(deps.parseJson)
+          .then(function (result) {
+            if (result.status !== 200 || !Array.isArray(result.data)) {
+              deps.handleApiFailure(result);
+              throw new Error('directory ' + result.status);
+            }
+            directory = result.data;
+            return directory;
+          })
+          .catch(function (err) {
+            directoryRequest = null;
+            throw err;
+          });
+      }
+      return directoryRequest;
+    }
+
+    function updateMemberCcSummary() {
+      var withCc = current.users.filter(function (user) { return (memberCcPicks[user.id] || []).length; }).length;
+      memberCcSummary.textContent = withCc + ' of ' + current.users.length +
+        (current.users.length === 1 ? ' member has' : ' members have') + ' someone picked to CC.';
+    }
+
+    function createCcPicker(member, labelId) {
+      var id = 'se-cc-picker-' + (++pickerCount);
+      var selected = memberCcPicks[member.id] = [];
+      var shown = [];
+      var active = -1;
+
+      var wrap = document.createElement('div');
+      wrap.className = 'cc-picker';
+
+      var chips = document.createElement('div');
+      chips.className = 'cc-picker-chips';
+
+      var input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'cc-picker-input';
+      input.placeholder = 'Search people…';
+      input.autocomplete = 'off';
+      input.setAttribute('role', 'combobox');
+      input.setAttribute('aria-expanded', 'false');
+      input.setAttribute('aria-autocomplete', 'list');
+      input.setAttribute('aria-controls', id + '-list');
+      input.setAttribute('aria-labelledby', labelId);
+
+      var list = document.createElement('ul');
+      list.className = 'cc-picker-options';
+      list.id = id + '-list';
+      list.setAttribute('role', 'listbox');
+      list.hidden = true;
+      list.addEventListener('mousedown', function (event) { event.preventDefault(); });
+
+      function renderChips() {
+        chips.innerHTML = '';
+        selected.forEach(function (person, index) {
+          var chip = document.createElement('span');
+          chip.className = 'cc-chip';
+          chip.title = person.email;
+          var text = document.createElement('span');
+          text.textContent = userName(person) || person.email;
+          chip.appendChild(text);
+          var remove = document.createElement('button');
+          remove.type = 'button';
+          remove.className = 'cc-chip-remove';
+          remove.setAttribute('aria-label', 'Remove ' + (userName(person) || person.email));
+          remove.innerHTML = '&#10005;';
+          remove.addEventListener('click', function () {
+            selected.splice(index, 1);
+            renderChips();
+            updateMemberCcSummary();
+            input.focus();
+          });
+          chip.appendChild(remove);
+          chips.appendChild(chip);
+        });
+        chips.hidden = !selected.length;
+      }
+
+      function setActive(index) {
+        active = index;
+        Array.prototype.forEach.call(list.children, function (item, i) {
+          var on = i === active;
+          item.classList.toggle('is-active', on);
+          item.setAttribute('aria-selected', on ? 'true' : 'false');
+          if (on) {
+            input.setAttribute('aria-activedescendant', item.id);
+            item.scrollIntoView({ block: 'nearest' });
+          }
+        });
+        if (active < 0) input.removeAttribute('aria-activedescendant');
+      }
+
+      function message(text) {
+        list.innerHTML = '';
+        var item = document.createElement('li');
+        item.className = 'cc-picker-empty';
+        item.textContent = text;
+        list.appendChild(item);
+        shown = [];
+        setActive(-1);
+      }
+
+      function renderOptions() {
+        if (!directory) {
+          message('Loading people…');
+          loadDirectory().then(function () { if (!list.hidden) renderOptions(); }, function () { message('Could not load people.'); });
+          return;
+        }
+        if (selected.length >= MAX_CC_PER_MEMBER) {
+          message('You can CC up to ' + MAX_CC_PER_MEMBER + ' people for each member.');
+          return;
+        }
+        var term = input.value.trim().toLowerCase();
+        var taken = {};
+        selected.forEach(function (person) { taken[person.id] = true; });
+        shown = directory.filter(function (person) {
+          if (person.id === member.id || taken[person.id]) return false;
+          return !term || (userName(person) + ' ' + person.email).toLowerCase().indexOf(term) !== -1;
+        }).slice(0, 8);
+
+        if (!shown.length) {
+          message(term ? 'No one matches "' + input.value.trim() + '".' : 'No one else to add.');
+          return;
+        }
+
+        list.innerHTML = '';
+        shown.forEach(function (person, index) {
+          var item = document.createElement('li');
+          item.className = 'cc-picker-option';
+          item.id = id + '-opt-' + index;
+          item.setAttribute('role', 'option');
+          var name = document.createElement('span');
+          name.className = 'cc-picker-option-name';
+          name.textContent = userName(person) || person.email;
+          var email = document.createElement('span');
+          email.className = 'cc-picker-option-email';
+          email.textContent = person.email;
+          item.appendChild(name);
+          item.appendChild(email);
+          item.addEventListener('click', function () { choose(person); });
+          list.appendChild(item);
+        });
+        setActive(0);
+      }
+
+      function openList() {
+        list.hidden = false;
+        input.setAttribute('aria-expanded', 'true');
+        renderOptions();
+      }
+
+      function closeList() {
+        list.hidden = true;
+        input.setAttribute('aria-expanded', 'false');
+        setActive(-1);
+      }
+
+      function choose(person) {
+        if (selected.length >= MAX_CC_PER_MEMBER) return;
+        selected.push(person);
+        input.value = '';
+        renderChips();
+        updateMemberCcSummary();
+        renderOptions();
+      }
+
+      input.addEventListener('focus', openList);
+      input.addEventListener('input', openList);
+      input.addEventListener('blur', closeList);
+      input.addEventListener('keydown', function (event) {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          if (list.hidden) openList();
+          if (!shown.length) return;
+          var step = event.key === 'ArrowDown' ? 1 : -1;
+          setActive((active + step + shown.length) % shown.length);
+        } else if (event.key === 'Enter') {
+          event.preventDefault();
+          if (!list.hidden && shown[active]) choose(shown[active]);
+        } else if (event.key === 'Escape') {
+          if (!list.hidden) {
+            event.preventDefault();
+            event.stopPropagation();
+            closeList();
+          }
+        } else if (event.key === 'Backspace' && !input.value && selected.length) {
+          selected.pop();
+          renderChips();
+          updateMemberCcSummary();
+          if (!list.hidden) renderOptions();
+        }
+      });
+
+      var field = document.createElement('div');
+      field.className = 'cc-picker-field';
+      field.appendChild(chips);
+      field.appendChild(input);
+      field.addEventListener('mousedown', function (event) {
+        if (event.target === field || event.target === chips) {
+          event.preventDefault();
+          input.focus();
+        }
+      });
+      wrap.appendChild(field);
+      wrap.appendChild(list);
+      renderChips();
+      return wrap;
+    }
+
+    function renderMemberCcList() {
+      memberCcList.innerHTML = '';
+      memberCcPicks = {};
+      current.users.forEach(function (member, index) {
+        var row = document.createElement('div');
+        row.className = 'member-cc-row';
+        var label = document.createElement('span');
+        label.className = 'member-cc-name';
+        label.id = 'se-member-cc-name-' + index;
+        label.textContent = (userName(member) || member.email) + ':';
+        label.title = member.email;
+        row.appendChild(label);
+        row.appendChild(createCcPicker(member, label.id));
+        memberCcList.appendChild(row);
+      });
+      updateMemberCcSummary();
+    }
+
+    memberCcToggle.addEventListener('change', function () {
+      memberCcPanel.hidden = !memberCcToggle.checked;
+      if (memberCcToggle.checked) {
+        if (!memberCcList.children.length) renderMemberCcList();
+        loadDirectory().catch(function () {
+          deps.showToast('Could not load the list of people to CC. Please try again.', 'error');
+        });
+      }
+    });
+
     function describe(config) {
       if (config.description) return config.description;
       var users = config.users;
@@ -547,6 +826,12 @@
       seModeWrap.hidden = kind !== 'single';
       addressingWrap.hidden = kind !== 'combined';
       copyHint.hidden = kind !== 'separate';
+      memberCcWrap.hidden = !(kind === 'separate' && config.memberCc);
+      memberCcPanel.hidden = true;
+      memberCcList.innerHTML = '';
+      memberCcPicks = {};
+      directory = null;
+      directoryRequest = null;
       placeholderWrap.hidden = kind === 'combined';
       sePreviewAsWrap.hidden = !(kind === 'separate' && current.users.length > 1);
       sePreviewAs.innerHTML = '';
@@ -653,6 +938,14 @@
       if (scheduledAt) payload.scheduledAt = scheduledAt;
       if (onboardingId) payload.onboardingId = onboardingId;
       if (kind === 'combined') payload.addressing = addressingSelect.value;
+      if (memberCcOn()) {
+        var memberCc = {};
+        Object.keys(memberCcPicks).forEach(function (memberId) {
+          var picks = memberCcPicks[memberId];
+          if (picks.length) memberCc[memberId] = picks.map(function (person) { return person.id; });
+        });
+        if (Object.keys(memberCc).length) payload.memberCc = memberCc;
+      }
 
       var url = current.url || API_BASE + '/users/' + encodeURIComponent(current.users[0].id) + '/send-email';
       var sending = current;

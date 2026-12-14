@@ -65,6 +65,7 @@
     if (!modal || !isVisible(modal)) return;
 
     if (e.key === 'Escape') {
+      if (e.target && e.target.getAttribute && e.target.getAttribute('aria-expanded') === 'true') return;
       var ctrl = closeControl(modal);
       if (ctrl) { e.preventDefault(); ctrl.click(); }
       return;

@@ -216,6 +216,7 @@
         users: group.members,
         url: API_BASE + '/user-groups/' + encodeURIComponent(group.id) + '/send-email',
         payload: { mode: kind },
+        memberCc: !combined,
         heading: combined ? 'Email Whole Group' : 'Email Each Member',
         description: combined
           ? 'One email to all ' + plural(group.members.length, 'member') + ' of "' + group.name + '". Choose below whether they can see each other\'s addresses.'
