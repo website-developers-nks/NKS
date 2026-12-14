@@ -131,7 +131,8 @@
       'admin-manage-users-card': ['manage_users', 'manage_permissions'],
       'admin-register-onboarding-card': ['manage_onboardings'],
       'admin-view-onboardings-card': ['view_onboarding_list', 'view_onboarding_results', 'manage_onboardings'],
-      'admin-integrations-card': ['manage_sheets', 'manage_drive', 'manage_slack']
+      'admin-integrations-card': ['manage_sheets', 'manage_drive', 'manage_slack'],
+      'admin-audit-logs-card': ['view_audit_logs']
     };
 
     function showDashboard(user) {
