@@ -91,25 +91,28 @@ export async function verifyOnboardingOtp(
   onboardingKey: string,
   otp: string,
 ): Promise<VerifyOtpResult> {
+  if (typeof onboardingKey !== 'string' || typeof otp !== 'string') {
+    return { verified: false, reason: 'not_found' };
+  }
+
   const auth = await OnboardingAuth.findOne({ onboardingKey });
   if (!auth) return { verified: false, reason: 'not_found' };
   if (auth.expired) return { verified: false, reason: 'link_expired', expiredReason: auth.expiredReason };
   if (auth.completed) return { verified: false, reason: 'completed' };
 
-  const validOtps = await Otp.find({
-    onboardingKey,
-    verified: false,
-    expiresAt: { $gt: new Date() },
-  }).sort({ createdAt: -1 });
+  const activeFilter = { onboardingKey, verified: false, expiresAt: { $gt: new Date() } };
+
+  await Otp.updateMany(activeFilter, { $inc: { attempts: 1 } });
+
+  const validOtps = await Otp.find(activeFilter).sort({ createdAt: -1 });
 
   if (validOtps.length === 0) return { verified: false, reason: 'expired' };
 
-  if (validOtps[0].attempts >= MAX_OTP_ATTEMPTS) return { verified: false, reason: 'max_attempts' };
+  if (validOtps[0].attempts > MAX_OTP_ATTEMPTS) return { verified: false, reason: 'max_attempts' };
 
   const matched = validOtps.find((o) => o.otp === otp);
 
   if (!matched) {
-    await Otp.updateMany({ onboardingKey, verified: false }, { $inc: { attempts: 1 } });
     return { verified: false, reason: 'invalid_otp' };
   }
 
@@ -164,6 +167,8 @@ export async function checkOtpStatus(onboardingKey: string): Promise<OtpStatusRe
 }
 
 export async function sendOnboardingOtp(onboardingKey: string): Promise<SendOtpResult> {
+  if (typeof onboardingKey !== 'string') throw new Error('Invalid onboarding key.');
+
   const auth = await OnboardingAuth.findOne({ onboardingKey }).populate<{ user: IUser }>('user');
   if (!auth) throw new Error('Invalid onboarding key.');
 

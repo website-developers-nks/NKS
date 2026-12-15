@@ -15,6 +15,7 @@ export enum Permission {
   ManageDrive = 'manage_drive',
   ManageSlack = 'manage_slack',
   ViewNotifications = 'view_notifications',
+  ViewAuditLogs = 'view_audit_logs',
 }
 
 export const PERMISSION_LABELS: Record<Permission, string> = {
@@ -32,6 +33,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   [Permission.ManageDrive]: 'Manage Google Drive',
   [Permission.ManageSlack]: 'Manage Slack Notifications',
   [Permission.ViewNotifications]: 'View Notifications',
+  [Permission.ViewAuditLogs]: 'View Audit Logs',
 };
 
 export interface IPermissionGroup extends Document {

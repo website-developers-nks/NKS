@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { randomUUID, randomInt } from 'crypto';
 import { Types } from 'mongoose';
 import rateLimit from 'express-rate-limit';
+import { MongoRateLimitStore } from '../lib/mongo-rate-limit-store';
 import sanitizeHtml from 'sanitize-html';
 import multer from 'multer';
 import { GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
@@ -71,6 +72,15 @@ import { notifyOnboardingRegistered, sendSlackTest } from '../services/slack-not
 import { SlackConfig, ISlackConfig, SlackEvent, SLACK_EVENT_LABELS } from '../db/models/slack-config.model';
 import { recordNotification } from '../services/notification.service';
 import { Notification } from '../db/models/notification.model';
+import { AuditAction } from '../db/models/audit-log.model';
+import {
+  auditFromRequest,
+  recordAudit,
+  requestContext,
+  listAuditLogs,
+  AUDIT_ACTION_LABELS,
+  AUDIT_CATEGORY_LABELS,
+} from '../services/audit-log.service';
 import { isBotToken, hasDefaultBot, defaultBotToken, describeBot } from '../lib/slack';
 import { targetOf } from '../services/slack-notify.service';
 
@@ -153,6 +163,8 @@ const EXTRA_CONTENT_SANITIZE_OPTIONS: sanitizeHtml.IOptions = {
 };
 
 const loginLimiter = rateLimit({
+  store: new MongoRateLimitStore('admin-login'),
+  passOnStoreError: true,
   windowMs: 15 * 60 * 1000,
   max: 10,
   standardHeaders: true,
@@ -300,6 +312,11 @@ router.post('/create-user', requireAdminAuth, requirePermission(Permission.Manag
       return;
     }
   }
+
+  await auditFromRequest(req, AuditAction.UserCreated, {
+    target: { type: 'user', id: (user._id as object).toString(), label: user.email },
+    meta: { isAdmin: user.isAdmin },
+  });
 
   res.status(201).json({
     id: (user._id as object).toString(),
@@ -498,6 +515,11 @@ router.post('/register-onboarding', requireAdminAuth, requirePermission(Permissi
     }
 
     await notifyOnboardingRegistered(auth._id as Types.ObjectId);
+
+    await auditFromRequest(req, AuditAction.OnboardingCreated, {
+      target: { type: 'onboarding', id: (auth._id as object).toString(), label: `${invitee} (${user.email})` },
+      meta: { company: auth.company, location: auth.location },
+    });
 
     if (invite?.messageId) {
       await OnboardingAuth.updateOne(
@@ -1569,6 +1591,11 @@ router.delete(
         user: user.email,
         onboardings: auths.length,
         documents: docs.length,
+      });
+
+      await auditFromRequest(req, AuditAction.UserDeleted, {
+        target: { type: 'user', id, label: user.email },
+        meta: { onboardings: auths.length, documents: docs.length, queuedEmails, force },
       });
 
       res.json({ id, deleted: true, onboardings: auths.length, documents: docs.length, queuedEmails });
@@ -2752,6 +2779,11 @@ router.patch(
       user.permissionGroup = group ? (group._id as Types.ObjectId) : undefined;
       await user.save();
 
+      await auditFromRequest(req, AuditAction.UserPermissionGroupChanged, {
+        target: { type: 'user', id: (user._id as object).toString(), label: user.email },
+        meta: { permissionGroup: group ? group.name : null },
+      });
+
       res.json({
         id: (user._id as object).toString(),
         permissionGroup: group ? { id: (group._id as object).toString(), name: group.name } : null,
@@ -2827,6 +2859,10 @@ router.post(
 
     try {
       const group = await PermissionGroup.create({ name: name.trim(), permissions: parsed });
+      await auditFromRequest(req, AuditAction.PermissionGroupCreated, {
+        target: { type: 'permission_group', id: (group._id as object).toString(), label: group.name },
+        meta: { permissions: parsed },
+      });
       res.status(201).json(serializeGroup(group, 0));
     } catch (err: unknown) {
       if ((err as { code?: number }).code === 11000) {
@@ -2885,6 +2921,11 @@ router.patch(
       if (parsed) group.permissions = parsed;
       await group.save();
 
+      await auditFromRequest(req, AuditAction.PermissionGroupUpdated, {
+        target: { type: 'permission_group', id: (group._id as object).toString(), label: group.name },
+        meta: { permissions: group.permissions },
+      });
+
       const memberCount = await User.countDocuments({ permissionGroup: group._id });
       res.json(serializeGroup(group, memberCount));
     } catch (err: unknown) {
@@ -2937,6 +2978,9 @@ router.delete(
       }
 
       await group.deleteOne();
+      await auditFromRequest(req, AuditAction.PermissionGroupDeleted, {
+        target: { type: 'permission_group', id, label: group.name },
+      });
       res.json({ id, deleted: true });
     } catch (err) {
       console.error('[admin/permission-groups/:id] delete', err);
@@ -2947,6 +2991,44 @@ router.delete(
 
 const ADMIN_LOGIN_OTP_TTL_SECONDS = 5 * 60;
 const ADMIN_LOGIN_OTP_MAX_ATTEMPTS = 5;
+
+router.get(
+  '/audit-logs/meta',
+  requireAdminAuth,
+  requirePermission(Permission.ViewAuditLogs),
+  async (_req: Request, res: Response) => {
+    res.json({
+      categories: Object.entries(AUDIT_CATEGORY_LABELS).map(([value, label]) => ({ value, label })),
+      actions: Object.entries(AUDIT_ACTION_LABELS).map(([value, label]) => ({ value, label })),
+    });
+  },
+);
+
+router.get(
+  '/audit-logs',
+  requireAdminAuth,
+  requirePermission(Permission.ViewAuditLogs),
+  async (req: Request, res: Response) => {
+    try {
+      const q = req.query as Record<string, string | undefined>;
+      const result = await listAuditLogs({
+        page: q.page ? Number(q.page) : undefined,
+        limit: q.limit ? Number(q.limit) : undefined,
+        category: q.category,
+        action: q.action,
+        outcome: q.outcome,
+        actorEmail: q.actorEmail,
+        q: q.q,
+        from: q.from,
+        to: q.to,
+      });
+      res.json(result);
+    } catch (err) {
+      console.error('[admin/audit-logs]', err);
+      res.status(500).json({ error: 'Could not load audit logs.' });
+    }
+  },
+);
 
 router.post('/login', loginLimiter, async (req: Request, res: Response) => {
   const { username, password } = req.body as { username?: string; password?: string };
@@ -2962,11 +3044,26 @@ router.post('/login', loginLimiter, async (req: Request, res: Response) => {
     const passwordMatch = user ? await checkAdminPassword(user, password) : false;
 
     if (!user || !passwordMatch) {
+      const ctx = requestContext(req);
+      await recordAudit({
+        action: AuditAction.LoginFailed,
+        outcome: 'failure',
+        actor: { email: username.toLowerCase().trim(), label: username.toLowerCase().trim() },
+        ...ctx,
+      });
       res.status(401).json({ error: 'Invalid credentials.' });
       return;
     }
 
     const userId = (user._id as object).toString();
+    {
+      const ctx = requestContext(req);
+      await recordAudit({
+        action: AuditAction.LoginPasswordOk,
+        actor: { userId: user._id as Types.ObjectId, email: user.email, label: user.email },
+        ...ctx,
+      });
+    }
     const otp = randomInt(100000, 999999).toString();
     const expiresAt = new Date(Date.now() + ADMIN_LOGIN_OTP_TTL_SECONDS * 1000);
 
@@ -3021,6 +3118,12 @@ router.post('/verify-login-otp', loginLimiter, async (req: Request, res: Respons
 
     if (record.otp !== otp.trim()) {
       await AdminLoginOtp.updateOne({ _id: record._id }, { $inc: { attempts: 1 } });
+      await recordAudit({
+        action: AuditAction.LoginOtpFailed,
+        outcome: 'failure',
+        actor: { userId: user._id as Types.ObjectId, email: user.email, label: user.email },
+        ...requestContext(req),
+      });
       res.status(401).json({ error: 'Invalid code.' });
       return;
     }
@@ -3029,6 +3132,12 @@ router.post('/verify-login-otp', loginLimiter, async (req: Request, res: Respons
 
     const authKey = randomUUID();
     await User.updateOne({ _id: user._id }, { authKey, lastLoginAt: new Date() });
+
+    await recordAudit({
+      action: AuditAction.LoginSuccess,
+      actor: { userId: user._id as Types.ObjectId, email: user.email, label: `${user.firstName ?? ''} ${user.lastName ?? ''}`.trim() || user.email },
+      ...requestContext(req),
+    });
 
     res.cookie(ADMIN_COOKIE, authKey, ADMIN_COOKIE_OPTIONS);
     res.json({
@@ -3075,6 +3184,8 @@ router.post('/change-password', requireAdminAuth, async (req: Request, res: Resp
         mustChangePassword: false,
       },
     );
+
+    await auditFromRequest(req, AuditAction.PasswordChanged, { actor: { userId: admin._id as Types.ObjectId, email: admin.email, label: admin.email } });
 
     await endAdminSession(res, admin);
 
@@ -3440,6 +3551,11 @@ router.get('/onboardings/:id/docs/:docId/download', requireAdminAuth, requirePer
       { expiresIn: 300 },
     );
 
+    await auditFromRequest(req, AuditAction.DocumentDownloaded, {
+      target: { type: 'document', id: docId, label: doc.originalName },
+      meta: { onboardingId: id },
+    });
+
     res.json({ url, expiresIn: 300, originalName: doc.originalName, mimeType: doc.mimeType });
   } catch (err) {
     console.error('[admin/onboardings/:id/docs/:docId/download]', err);
@@ -3461,6 +3577,10 @@ router.get('/onboardings/:id/export', requireAdminAuth, requirePermission(Permis
       res.status(404).json({ error: 'Onboarding not found.' });
       return;
     }
+
+    await auditFromRequest(req, AuditAction.OnboardingExported, {
+      target: { type: 'onboarding', id, label: result.filename },
+    });
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
@@ -3553,6 +3673,11 @@ router.post('/onboardings/:id/remind', requireAdminAuth, requirePermission(Permi
 
     const updated = await OnboardingAuth.findById(auth._id, { lastReminderAt: 1, reminderCount: 1 }).lean();
 
+    const remindUser = auth.user as IUser | undefined;
+    await auditFromRequest(req, AuditAction.OnboardingReminded, {
+      target: { type: 'onboarding', id: (auth._id as object).toString(), label: remindUser ? remindUser.email : (auth._id as object).toString() },
+    });
+
     res.json({
       id: (auth._id as object).toString(),
       sent: true,
@@ -3591,6 +3716,10 @@ router.patch('/onboardings/:id/expire', requireAdminAuth, requirePermission(Perm
     auth.expiredBy = req.admin!._id as Types.ObjectId;
     await auth.save();
 
+    await auditFromRequest(req, AuditAction.OnboardingExpired, {
+      target: { type: 'onboarding', id: (auth._id as object).toString(), label: auth.onboardingKey },
+    });
+
     res.json({ id: (auth._id as object).toString(), expired: true, expiredReason: auth.expiredReason });
   } catch (err) {
     console.error('[admin/onboardings/:id/expire]', err);
@@ -3605,6 +3734,11 @@ router.post('/logout', async (req: Request, res: Response) => {
     if (typeof cookieKey === 'string') {
       const user = await User.findOne({ authKey: cookieKey });
       if (user) {
+        await recordAudit({
+          action: AuditAction.Logout,
+          actor: { userId: user._id as Types.ObjectId, email: user.email, label: `${user.firstName ?? ''} ${user.lastName ?? ''}`.trim() || user.email },
+          ...requestContext(req),
+        });
         await endAdminSession(res, user);
         res.json({ loggedOut: true });
         return;

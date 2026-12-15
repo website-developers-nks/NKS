@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import { Types } from 'mongoose';
 import { verifyOnboardingAuth, sendOnboardingOtp, verifyOnboardingOtp, checkOtpStatus } from '../services/onboarding.service';
+import { MongoRateLimitStore } from '../lib/mongo-rate-limit-store';
 import { syncFormFields } from '../services/sync-form.service';
 import {
   OnboardingAuth,
@@ -83,7 +84,11 @@ const COOKIE_OPTIONS = {
   path: '/',
 };
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const otpLimiter = rateLimit({
+  store: new MongoRateLimitStore('onboarding-otp'),
+  passOnStoreError: true,
   windowMs: 60 * 1000,
   max: 10,
   standardHeaders: true,
@@ -128,9 +133,9 @@ router.get('/verify', async (req: Request, res: Response) => {
 });
 
 router.post('/send_otp', otpLimiter, async (req: Request, res: Response) => {
-  const { onboardingKey } = req.body as { onboardingKey?: string };
+  const { onboardingKey } = req.body as { onboardingKey?: unknown };
 
-  if (!onboardingKey) {
+  if (typeof onboardingKey !== 'string' || !UUID_RE.test(onboardingKey)) {
     res.status(400).json({ error: 'onboardingKey is required.' });
     return;
   }
@@ -141,16 +146,18 @@ router.post('/send_otp', otpLimiter, async (req: Request, res: Response) => {
     res.json(result);
   } catch (err) {
     const message = (err as Error).message;
-    const status = message === 'Invalid onboarding key.' ? 404 : 502;
+    const isInvalidKey = message === 'Invalid onboarding key.';
     console.error('[onboarding/send_otp]', err);
-    res.status(status).json({ error: message });
+    res.status(isInvalidKey ? 404 : 502).json({
+      error: isInvalidKey ? message : 'Could not send the verification code. Please try again.',
+    });
   }
 });
 
 router.post('/verify_otp', otpLimiter, async (req: Request, res: Response) => {
-  const { onboardingKey, otp } = req.body as { onboardingKey?: string; otp?: string };
+  const { onboardingKey, otp } = req.body as { onboardingKey?: unknown; otp?: unknown };
 
-  if (!onboardingKey || !otp) {
+  if (typeof onboardingKey !== 'string' || !UUID_RE.test(onboardingKey) || typeof otp !== 'string') {
     res.status(400).json({ error: 'onboardingKey and otp are required.' });
     return;
   }

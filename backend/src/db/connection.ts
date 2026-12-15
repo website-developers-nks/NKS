@@ -11,6 +11,7 @@ import './models/doc.model';
 import './models/onboarding-data.model';
 import './models/notification.model';
 import './models/rate-limit-hit.model';
+import './models/audit-log.model';
 
 let connected = false;
 
