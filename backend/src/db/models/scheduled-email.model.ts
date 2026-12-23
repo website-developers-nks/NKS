@@ -19,6 +19,9 @@ export interface IScheduledEmail extends Document {
   addressing?: CombinedAddressing;
   userGroup?: Types.ObjectId;
   batchTitle?: string;
+  messageId?: string;
+  attachments?: Types.ObjectId[];
+  replyTo?: Types.ObjectId;
   title: string;
   subject?: string;
   subtitle?: string;
@@ -50,6 +53,9 @@ const ScheduledEmailSchema = new Schema<IScheduledEmail>(
     addressing: { type: String, enum: Object.values(CombinedAddressing) },
     userGroup: { type: Schema.Types.ObjectId, ref: 'UserGroup', index: true },
     batchTitle: { type: String, trim: true },
+    messageId: { type: String },
+    attachments: { type: [{ type: Schema.Types.ObjectId, ref: 'AdminAttachment' }], default: undefined },
+    replyTo: { type: Schema.Types.ObjectId, ref: 'ScheduledEmail' },
     title: { type: String, required: true, trim: true },
     subject: { type: String, trim: true },
     subtitle: { type: String, trim: true },

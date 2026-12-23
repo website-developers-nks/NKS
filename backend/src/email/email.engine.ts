@@ -103,6 +103,7 @@ export class EmailEngine {
       attachments: email.attachments,
       inReplyTo: email.inReplyTo,
       references: email.references,
+      messageId: email.messageId,
     });
 
     const previewUrl = nodemailer.getTestMessageUrl(info);

@@ -63,27 +63,48 @@ async function streamToBuffer(stream: Readable): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
-export async function resolveAdminAttachments(
-  ids: string[],
+export async function findOwnedAttachmentIds(
+  ids: unknown,
   uploadedBy: Types.ObjectId,
-): Promise<EmailAttachment[]> {
+): Promise<Types.ObjectId[] | null> {
+  if (ids === undefined || ids === null) return [];
+  if (!Array.isArray(ids)) return null;
+  const unique = [...new Set(ids.map(String))];
+  if (unique.some((id) => !Types.ObjectId.isValid(id))) return null;
+  if (!unique.length) return [];
+  const found = await AdminAttachment.countDocuments({ _id: { $in: unique }, uploadedBy });
+  return found === unique.length ? unique.map((id) => new Types.ObjectId(id)) : null;
+}
+
+export async function loadAttachmentFiles(ids: Array<Types.ObjectId | string>): Promise<EmailAttachment[]> {
   if (!ids.length) return [];
 
-  const validIds = ids.filter((id) => Types.ObjectId.isValid(id));
-  const docs = await AdminAttachment.find({ _id: { $in: validIds }, uploadedBy });
+  const docs = await AdminAttachment.find({ _id: { $in: ids } });
   const byId = new Map(docs.map((doc) => [(doc._id as object).toString(), doc]));
 
-  const missing = ids.filter((id) => !byId.has(id));
+  const missing = ids.map(String).filter((id) => !byId.has(id));
   if (missing.length) {
     throw new Error(`Attachment(s) not found: ${missing.join(', ')}`);
   }
 
   const attachments: EmailAttachment[] = [];
-  for (const id of ids) {
+  for (const id of ids.map(String)) {
     const doc = byId.get(id)!;
     const object = await r2.send(new GetObjectCommand({ Bucket: R2_BUCKET, Key: doc.path }));
     const buffer = await streamToBuffer(object.Body as Readable);
     attachments.push({ filename: doc.originalName, content: buffer, contentType: doc.mimeType });
   }
   return attachments;
+}
+
+export async function resolveAdminAttachments(
+  ids: string[],
+  uploadedBy: Types.ObjectId,
+): Promise<EmailAttachment[]> {
+  if (!ids.length) return [];
+  const owned = await findOwnedAttachmentIds(ids, uploadedBy);
+  if (!owned) {
+    throw new Error(`Attachment(s) not found: ${ids.join(', ')}`);
+  }
+  return loadAttachmentFiles(ids);
 }
