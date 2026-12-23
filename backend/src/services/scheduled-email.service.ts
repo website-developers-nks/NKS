@@ -4,6 +4,7 @@ import { IUser } from '../db/models/user.model';
 import { Company } from '../db/models/onboarding-auth.model';
 import { emailEngine, getSenderByCompany, EmailAddress } from '../email';
 import { AdminMessageEmail } from '../email/emails/admin-message.email';
+import { loadAttachmentFiles } from './admin-attachment.service';
 
 export const SCHEDULED_EMAIL_BATCH_SIZE = 20;
 
@@ -26,6 +27,21 @@ export interface ScheduledEmailRunResult {
 }
 
 const toAddresses = (list?: string[]) => (list?.length ? list.map((address) => ({ address })) : undefined);
+
+export function replyThread(parent: { messageId?: string; references?: string[]; subject?: string; title: string }) {
+  if (!parent.messageId) return null;
+  const base = parent.subject || parent.title;
+  return {
+    inReplyTo: parent.messageId,
+    references: [...(parent.references ?? []), parent.messageId],
+    subject: /^re:/i.test(base) ? base : `Re: ${base}`,
+  };
+}
+
+function messageIdFor(id: unknown, senderAddress: string): string {
+  const domain = senderAddress.split('@')[1] || 'localhost';
+  return `<${String(id)}@${domain}>`;
+}
 
 export function notLockedFilter(now: Date) {
   return { $or: [{ lockedUntil: { $exists: false } }, { lockedUntil: null }, { lockedUntil: { $lte: now } }] };
@@ -72,8 +88,11 @@ export async function deliverScheduledEmail(record: IScheduledEmail): Promise<De
   const sender = getSenderByCompany(Company.NKSR);
   const hidden = isCombined && claimed.addressing === CombinedAddressing.Bcc;
   const extraBcc = toAddresses(claimed.bcc) ?? [];
+  const messageId = claimed.messageId || messageIdFor(claimed._id, sender.address);
 
   try {
+    const attachments = claimed.attachments?.length ? await loadAttachmentFiles(claimed.attachments) : undefined;
+
     await emailEngine.send(
       new AdminMessageEmail(
         hidden ? sender : (isCombined ? people : people[0]),
@@ -89,6 +108,8 @@ export async function deliverScheduledEmail(record: IScheduledEmail): Promise<De
           bcc: hidden ? [...people, ...extraBcc] : toAddresses(claimed.bcc),
           inReplyTo: claimed.inReplyTo,
           references: claimed.references?.length ? claimed.references : undefined,
+          attachments,
+          messageId,
         },
       ),
     );
@@ -98,6 +119,7 @@ export async function deliverScheduledEmail(record: IScheduledEmail): Promise<De
       {
         status: ScheduledEmailStatus.Sent,
         sentAt: new Date(),
+        messageId,
         $inc: { attempts: 1 },
         $unset: { lastError: 1, lockedUntil: 1 },
       },
@@ -193,6 +215,8 @@ export interface CreateScheduledEmailInput {
   references?: string[];
   scheduledAt?: Date;
   batchId?: Types.ObjectId;
+  attachments?: Types.ObjectId[];
+  replyTo?: Types.ObjectId;
   createdBy?: Types.ObjectId;
 }
 
@@ -216,6 +240,8 @@ function toDocument(input: CreateScheduledEmailInput) {
     scheduledAt: input.scheduledAt ?? new Date(),
     status: ScheduledEmailStatus.Pending,
     batchId: input.batchId,
+    attachments: input.attachments?.length ? input.attachments : undefined,
+    replyTo: input.replyTo,
     createdBy: input.createdBy,
   };
 }

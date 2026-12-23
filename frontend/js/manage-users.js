@@ -623,6 +623,8 @@
       if (email.threaded) metaParts.push('Reply in onboarding thread');
       if (email.batchId) metaParts.push('Group email');
       if (email.combined) metaParts.push('Group email · one message to ' + email.recipientCount + ' people');
+      if (email.isReply) metaParts.push('Reply');
+      if (email.attachmentCount) metaParts.push(email.attachmentCount + (email.attachmentCount === 1 ? ' attachment' : ' attachments'));
       if (email.cc && email.cc.length) metaParts.push('CC ' + email.cc.join(', '));
       if (email.bcc && email.bcc.length) metaParts.push('BCC ' + email.bcc.join(', '));
 
@@ -730,6 +732,10 @@
         // Who composed it - the admin, not the recipient.
         detailField('Sent by', email.sentBy ? email.sentBy.name + ' (' + email.sentBy.email + ')' : 'Unknown'),
         detailField('Subject', email.subject),
+        detailField('In reply to', email.replyTo ? email.replyTo.subject : null),
+        detailField('Attachments', email.attachments && email.attachments.length
+          ? email.attachments.map(function (file) { return file.name; }).join(', ')
+          : null),
         detailField(when[0], when[1] ? new Date(when[1]).toLocaleString() : null),
         detailField('Composed', email.createdAt ? new Date(email.createdAt).toLocaleString() : null),
         detailField('CC', email.cc && email.cc.length ? email.cc.join(', ') : null),

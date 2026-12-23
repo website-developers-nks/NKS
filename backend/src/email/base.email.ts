@@ -21,6 +21,7 @@ export interface BaseEmailInit {
   attachments?: EmailAttachment[];
   inReplyTo?: string;
   references?: string | string[];
+  messageId?: string;
 }
 
 
@@ -70,8 +71,9 @@ export abstract class BaseEmail {
   readonly attachments?: EmailAttachment[];
   readonly inReplyTo?: string;
   readonly references?: string | string[];
+  readonly messageId?: string;
 
-  constructor({ to, subject, from, replyTo, cc, bcc, attachments, inReplyTo, references }: BaseEmailInit) {
+  constructor({ to, subject, from, replyTo, cc, bcc, attachments, inReplyTo, references, messageId }: BaseEmailInit) {
     this.to = to;
     this.from = from ?? defaultSender();
     this.subject = subject;
@@ -81,6 +83,7 @@ export abstract class BaseEmail {
     this.attachments = attachments;
     this.inReplyTo = inReplyTo;
     this.references = references;
+    this.messageId = messageId;
   }
 
   abstract buildHtml(region?:string): string;

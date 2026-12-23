@@ -208,7 +208,7 @@
       return false;
     }
 
-    function emailGroup(kind) {
+    function emailGroup(kind, replyTo) {
       if (!requireMembers()) return;
       var combined = kind === 'combined';
       composer.open({
@@ -217,7 +217,9 @@
         url: API_BASE + '/user-groups/' + encodeURIComponent(group.id) + '/send-email',
         payload: { mode: kind },
         memberCc: !combined,
-        heading: combined ? 'Email Whole Group' : 'Email Each Member',
+        memberFiles: !combined,
+        replyTo: replyTo || null,
+        heading: replyTo ? 'Reply to Group Email' : combined ? 'Email Whole Group' : 'Email Each Member',
         description: combined
           ? 'One email to all ' + plural(group.members.length, 'member') + ' of "' + group.name + '". Choose below whether they can see each other\'s addresses.'
           : 'Each of the ' + plural(group.members.length, 'member') + ' of "' + group.name + '" gets their own separate email. Use Personalize to add their name.',
@@ -577,6 +579,34 @@
         });
     }
 
+    function enableReplies(email, btn) {
+      btn.disabled = true;
+      btn.textContent = 'Checking Sent mail…';
+      request('POST', '/user-groups/' + encodeURIComponent(group.id) + '/emails/' + encodeURIComponent(email.id) + '/recover')
+        .then(function (result) {
+          if (handleApiFailure(result)) return;
+          if (result.status === 200 && result.data) {
+            var data = result.data;
+            var message = data.recovered === data.total
+              ? 'Replies enabled for ' + people(data.recovered) + '.'
+              : 'Replies enabled for ' + data.recovered + ' of ' + data.total + '. ' + data.notFound +
+                ' could not be found in the Sent folder of ' + data.mailbox + ', so they stay as they are.';
+            showToast(message, data.recovered ? 'success' : 'error');
+            loadEmails();
+            return;
+          }
+          showToast((result.data && result.data.error) || 'Could not enable replies for that email.', 'error');
+          btn.disabled = false;
+          btn.textContent = 'Enable replies';
+        })
+        .catch(function (err) {
+          console.error('[user-group] enable replies failed:', err);
+          showToast('Could not enable replies for that email.', 'error');
+          btn.disabled = false;
+          btn.textContent = 'Enable replies';
+        });
+    }
+
     function renderEmailRow(email) {
       var row = document.createElement('div');
       row.className = 'onboarding-row';
@@ -593,6 +623,8 @@
         : 'One email to ' + people(email.recipients) +
           (email.addressing === 'bcc' ? ' (BCC)' : ' (To)');
       var parts = [kind];
+      if (email.isReply) parts.unshift('Reply');
+      if (email.attachmentCount) parts.push(email.attachmentCount + (email.attachmentCount === 1 ? ' attachment' : ' attachments'));
       var state = emailState(email);
       if (state === 'pending') parts.push('Scheduled for ' + new Date(email.scheduledAt).toLocaleString());
       if (email.kind === 'separate' && (state === 'partial' || email.failed || email.cancelled)) {
@@ -621,6 +653,26 @@
 
       var actions = document.createElement('div');
       actions.className = 'onboarding-row-actions';
+      if (email.missingThread && can('email_users')) {
+        var recover = document.createElement('button');
+        recover.type = 'button';
+        recover.className = 'onboarding-row-btn';
+        recover.textContent = 'Enable replies';
+        recover.setAttribute('aria-label', 'Enable replies to ' + email.title);
+        recover.addEventListener('click', function () { enableReplies(email, recover); });
+        actions.appendChild(recover);
+      }
+      if (email.replyable && can('email_users')) {
+        var reply = document.createElement('button');
+        reply.type = 'button';
+        reply.className = 'onboarding-row-btn';
+        reply.textContent = 'Reply';
+        reply.setAttribute('aria-label', 'Reply to ' + email.title);
+        reply.addEventListener('click', function () {
+          emailGroup(email.kind, { id: email.id, title: email.title, isReply: email.isReply });
+        });
+        actions.appendChild(reply);
+      }
       if (email.pending && can('email_users')) {
         var cancel = document.createElement('button');
         cancel.type = 'button';

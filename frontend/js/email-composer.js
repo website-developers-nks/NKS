@@ -23,6 +23,7 @@
       '<button type="button" class="admin-modal-close" aria-label="Close" data-modal-close>&#10005;</button>' +
       '<h3 id="se-heading">Send Email</h3>' +
       '<p class="body-text" id="se-recipient"></p>' +
+      '<p class="reply-banner" id="se-reply-banner" hidden></p>' +
       '<div class="template-save-row" id="se-save-template-row" hidden>' +
         '<input type="text" id="se-template-name" placeholder="Template name" maxlength="80">' +
         '<button type="button" class="onboarding-row-btn" id="se-save-template-confirm">Save</button>' +
@@ -33,13 +34,13 @@
           '<label for="se-mode">Send as</label>' +
           '<div class="select-wrapper"><select id="se-mode">' +
             '<option value="separate" selected>A separate email</option>' +
-            '<option value="thread">A reply in an onboarding thread</option>' +
+            '<option value="thread">A reply in an earlier conversation</option>' +
           '</select></div>' +
         '</div>' +
         '<div class="form-group" id="se-thread-wrap" hidden>' +
-          '<label for="se-onboarding">Onboarding thread</label>' +
-          '<div class="select-wrapper"><select id="se-onboarding"><option value="" disabled selected>Select an onboarding…</option></select></div>' +
-          '<p class="markdown-hint">The email arrives under that onboarding\'s invite, so it lands in the same conversation.</p>' +
+          '<label for="se-onboarding">Conversation</label>' +
+          '<div class="select-wrapper"><select id="se-onboarding"><option value="" disabled selected>Select a conversation…</option></select></div>' +
+          '<p class="markdown-hint">Pick an earlier email or onboarding invite. This email arrives as a reply to it, in the same conversation.</p>' +
         '</div>' +
         '<div class="form-group" id="se-addressing-wrap" hidden>' +
           '<label for="se-addressing">Address members as</label>' +
@@ -72,6 +73,20 @@
           '<div id="se-member-cc-panel" hidden>' +
             '<p class="member-cc-summary" id="se-member-cc-summary" aria-live="polite"></p>' +
             '<div class="member-cc-list" id="se-member-cc-list"></div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="form-group">' +
+          '<label for="se-attachments">Attachments (optional)</label>' +
+          '<input type="file" id="se-attachments" multiple>' +
+          '<p class="markdown-hint" id="se-attachments-hint">Up to 10 files, 10MB each.</p>' +
+          '<ul class="attachment-list" id="se-attachment-list"></ul>' +
+        '</div>' +
+        '<div class="form-group" id="se-member-files-wrap" hidden>' +
+          '<label class="member-cc-toggle"><input type="checkbox" id="se-member-files-toggle"><span>Attach different files for each member</span></label>' +
+          '<p class="markdown-hint">Add files that only that person receives, such as their own offer letter. The attachments above go to everyone.</p>' +
+          '<div id="se-member-files-panel" hidden>' +
+            '<p class="member-cc-summary" id="se-member-files-summary" aria-live="polite"></p>' +
+            '<div class="member-cc-list" id="se-member-files-list"></div>' +
           '</div>' +
         '</div>' +
         '<div class="form-group">' +
@@ -190,6 +205,15 @@
     });
   }
 
+  var PLACEHOLDER_NAMES = { firstName: 'first name', lastName: 'last name', fullName: 'full name', email: 'email' };
+
+  function readableTemplate(text) {
+    return String(text || '').replace(PLAIN_PLACEHOLDER, function (whole, name) {
+      var key = placeholderKey(name);
+      return key ? '[' + PLACEHOLDER_NAMES[key] + ']' : whole;
+    });
+  }
+
   function userName(user) {
     return [user.firstName, user.lastName].filter(Boolean).join(' ').trim();
   }
@@ -260,6 +284,14 @@
     var memberCcPanel = $('se-member-cc-panel');
     var memberCcList = $('se-member-cc-list');
     var memberCcSummary = $('se-member-cc-summary');
+    var replyBanner = $('se-reply-banner');
+    var attachmentsInput = $('se-attachments');
+    var attachmentsHint = $('se-attachments-hint');
+    var memberFilesWrap = $('se-member-files-wrap');
+    var memberFilesToggle = $('se-member-files-toggle');
+    var memberFilesPanel = $('se-member-files-panel');
+    var memberFilesList = $('se-member-files-list');
+    var memberFilesSummary = $('se-member-files-summary');
     var sePreviewAsWrap = $('se-preview-as-wrap');
     var sePreviewAs = $('se-preview-as');
     var seModeWrap = $('se-mode-wrap');
@@ -317,9 +349,15 @@
       sePreviewBody.innerHTML = values ? fillPlaceholders(html, values, true) : html;
 
       var title = seTitle.value.trim();
-      sePreviewSubject.textContent = title
-        ? 'Subject: ' + (values ? fillPlaceholders(title, values, false) : title)
-        : '';
+      if (current && current.replyTo) {
+        sePreviewSubject.textContent = current.replyTo.isReply
+          ? 'Subject: the same as the conversation it replies to'
+          : 'Subject: Re: ' + (values ? fillPlaceholders(current.replyTo.title, values, false) : current.replyTo.title);
+      } else {
+        sePreviewSubject.textContent = title
+          ? 'Subject: ' + (values ? fillPlaceholders(title, values, false) : title)
+          : '';
+      }
 
       var ccList = [].concat(parseEmailListInput($('se-cc').value) || []);
       if (user && memberCcOn()) {
@@ -356,8 +394,20 @@
       threadSelect.appendChild(opt);
     }
 
+    function threadLabel(thread) {
+      var date = thread.createdAt ? new Date(thread.createdAt).toLocaleDateString() : '';
+      if (thread.kind === 'email') return ['Email', thread.subject, date].filter(Boolean).join(' · ');
+      var label = [
+        'Onboarding invite',
+        THREAD_COMPANY_LABELS[thread.company] || thread.company,
+        THREAD_LOCATION_LABELS[thread.location] || thread.location,
+        date
+      ].filter(Boolean).join(' · ');
+      return thread.canReply ? label : label + ' — no thread to reply to';
+    }
+
     function loadThreads(user) {
-      setThreadMessage('Loading onboardings…');
+      setThreadMessage('Loading conversations…');
 
       return fetch(API_BASE + '/users/' + encodeURIComponent(user.id) + '/threads', {
         method: 'GET',
@@ -368,39 +418,34 @@
         .then(function (result) {
           if (result.status !== 200 || !Array.isArray(result.data)) {
             deps.handleApiFailure(result);
-            setThreadMessage('Could not load onboardings');
+            setThreadMessage('Could not load conversations');
             return;
           }
 
           if (!result.data.length) {
-            setThreadMessage('This user has no onboardings');
+            setThreadMessage('No earlier conversations with this user to reply to');
             return;
           }
 
           threadSelect.innerHTML = '';
           var placeholder = document.createElement('option');
           placeholder.value = '';
-          placeholder.textContent = 'Select an onboarding…';
+          placeholder.textContent = 'Select a conversation…';
           placeholder.disabled = true;
           placeholder.selected = true;
           threadSelect.appendChild(placeholder);
 
           result.data.forEach(function (thread) {
             var opt = document.createElement('option');
-            opt.value = thread.id;
-            var label = [
-              THREAD_COMPANY_LABELS[thread.company] || thread.company,
-              THREAD_LOCATION_LABELS[thread.location] || thread.location,
-              thread.createdAt ? new Date(thread.createdAt).toLocaleDateString() : ''
-            ].filter(Boolean).join(' · ');
-            opt.textContent = thread.canReply ? label : label + ' — no thread to reply to';
+            opt.value = (thread.kind === 'email' ? 'email:' : 'onboarding:') + thread.id;
+            opt.textContent = threadLabel(thread);
             opt.disabled = !thread.canReply;
             threadSelect.appendChild(opt);
           });
         })
         .catch(function (err) {
           console.error('[email-composer] threads fetch failed:', err);
-          setThreadMessage('Could not load onboardings');
+          setThreadMessage('Could not load conversations');
         });
     }
 
@@ -796,6 +841,169 @@
       }
     });
 
+    var MAX_FILES_PER_EMAIL = 10;
+
+    function formatSize(bytes) {
+      if (!bytes && bytes !== 0) return '';
+      if (bytes < 1024 * 1024) return Math.max(1, Math.round(bytes / 1024)) + ' KB';
+      return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    }
+
+    function createFileBucket(listEl, onChange) {
+      var items = [];
+
+      function render() {
+        listEl.innerHTML = '';
+        items.forEach(function (item) {
+          var li = document.createElement('li');
+          li.className = 'attachment-item' + (item.error ? ' is-error' : '');
+          var name = document.createElement('span');
+          name.className = 'attachment-name';
+          name.textContent = item.name;
+          li.appendChild(name);
+          var meta = document.createElement('span');
+          meta.className = 'attachment-meta';
+          meta.textContent = item.uploading ? 'Uploading…' : item.error ? item.error : formatSize(item.size);
+          li.appendChild(meta);
+          var remove = document.createElement('button');
+          remove.type = 'button';
+          remove.className = 'cc-chip-remove';
+          remove.setAttribute('aria-label', 'Remove ' + item.name);
+          remove.innerHTML = '&#10005;';
+          remove.disabled = item.uploading;
+          remove.addEventListener('click', function () { removeItem(item); });
+          li.appendChild(remove);
+          listEl.appendChild(li);
+        });
+        listEl.hidden = !items.length;
+        if (onChange) onChange();
+      }
+
+      function removeItem(item) {
+        items = items.filter(function (other) { return other !== item; });
+        if (item.id) {
+          fetch(API_BASE + '/attachments/' + encodeURIComponent(item.id), {
+            method: 'DELETE',
+            credentials: 'include',
+            headers: { 'Accept': 'application/json' }
+          }).catch(function () {});
+        }
+        render();
+      }
+
+      function upload(file) {
+        var item = { name: file.name, size: file.size, uploading: true };
+        items.push(item);
+        render();
+
+        var data = new FormData();
+        data.append('file', file);
+        fetch(API_BASE + '/attachments', { method: 'POST', credentials: 'include', body: data })
+          .then(deps.parseJson)
+          .then(function (result) {
+            item.uploading = false;
+            if (deps.handleApiFailure(result)) {
+              item.error = 'Upload failed';
+            } else if (result.status === 201 && result.data && result.data.id) {
+              item.id = result.data.id;
+            } else {
+              item.error = (result.data && result.data.error) || 'Upload failed';
+            }
+            render();
+          })
+          .catch(function (err) {
+            console.error('[email-composer] attachment upload failed:', err);
+            item.uploading = false;
+            item.error = 'Upload failed';
+            render();
+          });
+      }
+
+      return {
+        add: function (fileList) { Array.prototype.forEach.call(fileList, upload); },
+        ids: function () { return items.filter(function (item) { return item.id; }).map(function (item) { return item.id; }); },
+        count: function () { return items.length; },
+        uploading: function () { return items.some(function (item) { return item.uploading; }); },
+        failed: function () { return items.some(function (item) { return item.error; }); },
+        reset: function () { items = []; render(); }
+      };
+    }
+
+    var commonFiles = createFileBucket($('se-attachment-list'));
+    var memberFileBuckets = {};
+
+    attachmentsInput.addEventListener('change', function () {
+      commonFiles.add(attachmentsInput.files);
+      attachmentsInput.value = '';
+    });
+
+    function memberFilesOn() {
+      return !!current && current.kind === 'separate' && !memberFilesWrap.hidden && memberFilesToggle.checked;
+    }
+
+    function updateMemberFilesSummary() {
+      var withFiles = current.users.filter(function (user) {
+        return memberFileBuckets[user.id] && memberFileBuckets[user.id].count();
+      }).length;
+      memberFilesSummary.textContent = withFiles + ' of ' + current.users.length +
+        (current.users.length === 1 ? ' member has' : ' members have') + ' their own files.';
+    }
+
+    function renderMemberFilesList() {
+      memberFilesList.innerHTML = '';
+      memberFileBuckets = {};
+      current.users.forEach(function (member, index) {
+        var row = document.createElement('div');
+        row.className = 'member-cc-row';
+        var label = document.createElement('span');
+        label.className = 'member-cc-name';
+        label.id = 'se-member-files-name-' + index;
+        label.textContent = (userName(member) || member.email) + ':';
+        label.title = member.email;
+        row.appendChild(label);
+
+        var cell = document.createElement('div');
+        cell.className = 'member-files-cell';
+        var input = document.createElement('input');
+        input.type = 'file';
+        input.multiple = true;
+        input.className = 'member-files-input';
+        input.id = 'se-member-files-input-' + index;
+        input.setAttribute('aria-labelledby', label.id);
+        var button = document.createElement('label');
+        button.className = 'onboarding-row-btn member-files-btn';
+        button.htmlFor = input.id;
+        button.textContent = 'Add files';
+        var list = document.createElement('ul');
+        list.className = 'attachment-list';
+        var bucket = createFileBucket(list, updateMemberFilesSummary);
+        memberFileBuckets[member.id] = bucket;
+        input.addEventListener('change', function () {
+          bucket.add(input.files);
+          input.value = '';
+        });
+        cell.appendChild(input);
+        cell.appendChild(button);
+        cell.appendChild(list);
+        row.appendChild(cell);
+        memberFilesList.appendChild(row);
+      });
+      updateMemberFilesSummary();
+    }
+
+    memberFilesToggle.addEventListener('change', function () {
+      memberFilesPanel.hidden = !memberFilesToggle.checked;
+      if (memberFilesToggle.checked && !memberFilesList.children.length) renderMemberFilesList();
+    });
+
+    function allBuckets() {
+      var buckets = [commonFiles];
+      if (memberFilesOn()) {
+        Object.keys(memberFileBuckets).forEach(function (id) { buckets.push(memberFileBuckets[id]); });
+      }
+      return buckets;
+    }
+
     function describe(config) {
       if (config.description) return config.description;
       var users = config.users;
@@ -813,6 +1021,7 @@
         users: (config.users || []).slice(),
         url: config.url,
         payload: config.payload || {},
+        replyTo: config.replyTo || null,
         onSent: config.onSent
       };
       var kind = current.kind;
@@ -832,6 +1041,20 @@
       memberCcPicks = {};
       directory = null;
       directoryRequest = null;
+      commonFiles.reset();
+      memberFilesWrap.hidden = !(kind === 'separate' && config.memberFiles);
+      memberFilesPanel.hidden = true;
+      memberFilesList.innerHTML = '';
+      memberFileBuckets = {};
+      attachmentsHint.textContent = kind === 'single'
+        ? 'Up to 10 files, 10MB each.'
+        : 'Up to 10 files, 10MB each. These go to everyone.';
+      replyBanner.hidden = !current.replyTo;
+      replyBanner.textContent = current.replyTo
+        ? (kind === 'separate'
+          ? 'Replying to "' + readableTemplate(current.replyTo.title) + '". Each person\'s email arrives in the same conversation as the one they received.'
+          : 'Replying to "' + readableTemplate(current.replyTo.title) + '". It arrives in the same conversation.')
+        : '';
       placeholderWrap.hidden = kind === 'combined';
       sePreviewAsWrap.hidden = !(kind === 'separate' && current.users.length > 1);
       sePreviewAs.innerHTML = '';
@@ -861,7 +1084,14 @@
     }
 
     function successMessage(kind, data) {
-      if (kind === 'separate') return separateResultMessage(data);
+      if (kind === 'separate') {
+        var message = separateResultMessage(data);
+        if (data.unthreaded) {
+          message += ' ' + data.unthreaded + (data.unthreaded === 1 ? ' person had' : ' people had') +
+            ' not received the original email, so theirs started a new conversation.';
+        }
+        return message;
+      }
       if (data.scheduled) return 'Email scheduled for ' + new Date(data.scheduledAt).toLocaleString() + '.';
       if (kind === 'combined') {
         return data.sent ? 'Email sent to ' + data.total + ' people.' : 'Email queued - it will go out within a few minutes.';
@@ -904,9 +1134,26 @@
         return;
       }
 
-      var onboardingId = kind === 'single' && modeSelect.value === 'thread' ? threadSelect.value : '';
-      if (kind === 'single' && modeSelect.value === 'thread' && !onboardingId) {
-        deps.setFormStatus(statusEl, 'Please pick the onboarding thread to reply in.', 'error');
+      var threadValue = kind === 'single' && modeSelect.value === 'thread' ? threadSelect.value : '';
+      if (kind === 'single' && modeSelect.value === 'thread' && !threadValue) {
+        deps.setFormStatus(statusEl, 'Please pick the conversation to reply in.', 'error');
+        return;
+      }
+
+      var buckets = allBuckets();
+      if (buckets.some(function (bucket) { return bucket.uploading(); })) {
+        deps.setFormStatus(statusEl, 'Please wait for the attachments to finish uploading.', 'error');
+        return;
+      }
+      if (buckets.some(function (bucket) { return bucket.failed(); })) {
+        deps.setFormStatus(statusEl, 'Remove the attachments that failed to upload, then try again.', 'error');
+        return;
+      }
+      var tooMany = commonFiles.count() > MAX_FILES_PER_EMAIL || (memberFilesOn() && Object.keys(memberFileBuckets).some(function (id) {
+        return commonFiles.count() + memberFileBuckets[id].count() > MAX_FILES_PER_EMAIL;
+      }));
+      if (tooMany) {
+        deps.setFormStatus(statusEl, 'Each email can have at most ' + MAX_FILES_PER_EMAIL + ' attachments in total.', 'error');
         return;
       }
 
@@ -936,7 +1183,18 @@
       if (cc) payload.cc = cc;
       if (bcc) payload.bcc = bcc;
       if (scheduledAt) payload.scheduledAt = scheduledAt;
-      if (onboardingId) payload.onboardingId = onboardingId;
+      if (threadValue.indexOf('email:') === 0) payload.replyToEmailId = threadValue.slice(6);
+      else if (threadValue.indexOf('onboarding:') === 0) payload.onboardingId = threadValue.slice(11);
+      if (current.replyTo) payload.replyToId = current.replyTo.id;
+      if (commonFiles.ids().length) payload.attachmentIds = commonFiles.ids();
+      if (memberFilesOn()) {
+        var memberAttachments = {};
+        Object.keys(memberFileBuckets).forEach(function (memberId) {
+          var ids = memberFileBuckets[memberId].ids();
+          if (ids.length) memberAttachments[memberId] = ids;
+        });
+        if (Object.keys(memberAttachments).length) payload.memberAttachments = memberAttachments;
+      }
       if (kind === 'combined') payload.addressing = addressingSelect.value;
       if (memberCcOn()) {
         var memberCc = {};

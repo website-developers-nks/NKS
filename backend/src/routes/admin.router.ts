@@ -45,7 +45,9 @@ import {
   deliverScheduledEmail,
   deliverScheduledEmails,
   notLockedFilter,
+  replyThread,
 } from '../services/scheduled-email.service';
+import { recoverMessageIds, sentMailboxAccount, MailboxAccessError } from '../services/email-recovery.service';
 import {
   EMAIL_PLACEHOLDERS,
   fillHtml,
@@ -65,6 +67,7 @@ import {
   uploadAdminAttachment,
   deleteAdminAttachment,
   resolveAdminAttachments,
+  findOwnedAttachmentIds,
   MAX_ADMIN_ATTACHMENT_BYTES,
   MAX_ADMIN_ATTACHMENTS_PER_EMAIL,
 } from '../services/admin-attachment.service';
@@ -543,7 +546,7 @@ router.post('/register-onboarding', requireAdminAuth, requirePermission(Permissi
   }
 });
 
-router.post('/attachments', requireAdminAuth, requirePermission(Permission.ManageOnboardings), parseSingleAttachment, async (req: Request, res: Response) => {
+router.post('/attachments', requireAdminAuth, requirePermission(Permission.ManageOnboardings, Permission.EmailUsers), parseSingleAttachment, async (req: Request, res: Response) => {
   if (!req.file) {
     res.status(400).json({ error: 'file is required.' });
     return;
@@ -558,7 +561,7 @@ router.post('/attachments', requireAdminAuth, requirePermission(Permission.Manag
   }
 });
 
-router.delete('/attachments/:id', requireAdminAuth, requirePermission(Permission.ManageOnboardings), async (req: Request, res: Response) => {
+router.delete('/attachments/:id', requireAdminAuth, requirePermission(Permission.ManageOnboardings, Permission.EmailUsers), async (req: Request, res: Response) => {
   const { id } = req.params as { id: string };
 
   try {
@@ -1638,6 +1641,8 @@ router.get(
         batchId: email.batchId ? email.batchId.toString() : null,
         combined: Array.isArray(email.recipients),
         recipientCount: Array.isArray(email.recipients) ? email.recipients.length : 1,
+        attachmentCount: email.attachments?.length ?? 0,
+        isReply: !!email.replyTo,
         attempts: email.attempts ?? 0,
         lastError: email.lastError ?? null,
         createdAt: email.createdAt,
@@ -1665,6 +1670,8 @@ router.get(
       const email = await ScheduledEmail.findOne({ _id: emailId, $or: [{ user: id }, { recipients: id }] })
         .populate<{ user: IUser }>('user', 'firstName lastName email')
         .populate<{ recipients: IUser[] }>('recipients', 'firstName lastName email')
+        .populate<{ attachments: Array<{ originalName: string; sizeBytes: number }> }>('attachments', 'originalName sizeBytes')
+        .populate<{ replyTo: { title: string; subject?: string } }>('replyTo', 'title subject')
         .populate<{ createdBy: IUser }>('createdBy', 'firstName lastName email')
         .populate<{ cancelledBy: IUser }>('cancelledBy', 'firstName lastName email')
         .populate<{ onboardingAuth: IOnboardingAuth }>('onboardingAuth', 'company location inviteSubject')
@@ -1703,6 +1710,8 @@ router.get(
         to: person(email.user),
         combined: Array.isArray(email.recipients),
         addressing: email.addressing ?? null,
+        attachments: (email.attachments ?? []).map((file) => ({ name: file.originalName, sizeBytes: file.sizeBytes })),
+        replyTo: email.replyTo ? { subject: email.replyTo.subject || email.replyTo.title } : null,
         recipients: Array.isArray(email.recipients) ? email.recipients.map(person).filter(Boolean) : null,
         cc: email.cc ?? [],
         bcc: email.bcc ?? [],
@@ -1806,14 +1815,36 @@ router.get(
         .sort({ createdAt: -1 })
         .lean();
 
-      res.json(auths.map((auth) => ({
-        id: auth._id.toString(),
-        company: auth.company,
-        location: auth.location,
-        subject: auth.inviteSubject ?? null,
-        createdAt: auth.createdAt,
-        canReply: !!auth.inviteMessageId,
-      })));
+      const emails = await ScheduledEmail.find(
+        {
+          $or: [{ user: id }, { recipients: id }],
+          status: ScheduledEmailStatus.Sent,
+          messageId: { $exists: true },
+        },
+        { _id: 1, title: 1, subject: 1, sentAt: 1 },
+      )
+        .sort({ sentAt: -1 })
+        .limit(30)
+        .lean();
+
+      res.json([
+        ...emails.map((email) => ({
+          kind: 'email',
+          id: email._id.toString(),
+          subject: email.subject || email.title,
+          createdAt: email.sentAt ?? null,
+          canReply: true,
+        })),
+        ...auths.map((auth) => ({
+          kind: 'onboarding',
+          id: auth._id.toString(),
+          company: auth.company,
+          location: auth.location,
+          subject: auth.inviteSubject ?? null,
+          createdAt: auth.createdAt,
+          canReply: !!auth.inviteMessageId,
+        })),
+      ]);
     } catch (err) {
       console.error('[admin/users/:id/threads]', err);
       res.status(500).json({ error: 'Failed to fetch onboarding threads.' });
@@ -1827,7 +1858,7 @@ router.post(
   requirePermission(Permission.EmailUsers),
   async (req: Request, res: Response) => {
     const { id } = req.params as { id: string };
-    const { title, subtitle, content, contentMarkdown, cc, bcc, scheduledAt, onboardingId } = req.body as {
+    const { title, subtitle, content, contentMarkdown, cc, bcc, scheduledAt, onboardingId, replyToEmailId, attachmentIds } = req.body as {
       title?: string;
       subtitle?: string;
       content?: string;
@@ -1836,6 +1867,8 @@ router.post(
       bcc?: string | string[];
       scheduledAt?: string;
       onboardingId?: string;
+      replyToEmailId?: string;
+      attachmentIds?: unknown;
     };
 
     if (!Types.ObjectId.isValid(id)) {
@@ -1879,6 +1912,47 @@ router.post(
         return;
       }
 
+      if (onboardingId && replyToEmailId) {
+        res.status(400).json({ error: 'Reply in either an onboarding thread or an earlier email, not both.' });
+        return;
+      }
+
+      const attachments = await findOwnedAttachmentIds(attachmentIds, req.admin!._id as Types.ObjectId);
+      if (!attachments) {
+        res.status(400).json({ error: 'One or more attachments could not be found. Please re-attach and try again.' });
+        return;
+      }
+      if (attachments.length > MAX_ADMIN_ATTACHMENTS_PER_EMAIL) {
+        res.status(400).json({ error: `Attach at most ${MAX_ADMIN_ATTACHMENTS_PER_EMAIL} files.` });
+        return;
+      }
+
+      let emailThread: ReturnType<typeof replyThread> = null;
+      let replyTo: Types.ObjectId | undefined;
+      if (replyToEmailId) {
+        if (!Types.ObjectId.isValid(replyToEmailId)) {
+          res.status(400).json({ error: 'Invalid email to reply to.' });
+          return;
+        }
+        const parent = await ScheduledEmail.findOne({
+          _id: replyToEmailId,
+          $or: [{ user: user._id }, { recipients: user._id }],
+        }).lean();
+        if (!parent) {
+          res.status(404).json({ error: 'That email was not sent to this user.' });
+          return;
+        }
+        emailThread = parent.status === ScheduledEmailStatus.Sent ? replyThread(parent) : null;
+        if (!emailThread) {
+          res.status(409).json({
+            error: 'That email was sent before replies were supported (or has not been sent yet), so it cannot be replied to. Send a separate email instead.',
+            reason: 'no_thread',
+          });
+          return;
+        }
+        replyTo = parent._id as Types.ObjectId;
+      }
+
       let thread: { auth: IOnboardingAuth; subject: string } | undefined;
 
       if (onboardingId) {
@@ -1911,15 +1985,17 @@ router.post(
       const record = await createScheduledEmail({
         userId: user._id as Types.ObjectId,
         title: fillText(title.trim(), values),
-        subject: thread?.subject,
+        subject: thread?.subject ?? emailThread?.subject,
         subtitle: subtitle?.trim() ? fillText(subtitle.trim(), values) : undefined,
         contentHtml: fillHtml(sanitizeHtml(content, EXTRA_CONTENT_SANITIZE_OPTIONS), values),
         contentMarkdown: contentMarkdown ? fillText(contentMarkdown, values) : contentMarkdown,
         cc: toArray(cc),
         bcc: toArray(bcc),
         onboardingAuth: thread ? (thread.auth._id as Types.ObjectId) : undefined,
-        inReplyTo: thread?.auth.inviteMessageId,
-        references: thread?.auth.inviteMessageId ? [thread.auth.inviteMessageId] : undefined,
+        inReplyTo: thread?.auth.inviteMessageId ?? emailThread?.inReplyTo,
+        references: thread?.auth.inviteMessageId ? [thread.auth.inviteMessageId] : emailThread?.references,
+        replyTo,
+        attachments,
         scheduledAt: when,
         createdBy: req.admin!._id as Types.ObjectId,
       });
@@ -2023,30 +2099,44 @@ function mergeCc(common: string[] | undefined, extra: string[] | undefined, reci
   return merged.length ? merged : undefined;
 }
 
+interface SeparateSendOptions {
+  userGroup?: Types.ObjectId;
+  memberCc?: Map<string, string[]>;
+  attachments?: Types.ObjectId[];
+  memberAttachments?: Map<string, Types.ObjectId[]>;
+  threads?: Map<string, { inReplyTo: string; references: string[]; subject: string; replyTo: Types.ObjectId }>;
+}
+
 async function sendSeparately(
   users: Recipient[],
   input: ComposeInput,
   adminId: Types.ObjectId,
   startedAt: number,
-  userGroup?: Types.ObjectId,
-  memberCc?: Map<string, string[]>,
+  options: SeparateSendOptions = {},
 ) {
   const batchId = new Types.ObjectId();
 
   const records = await createScheduledEmails(users.map((user) => {
     const values = placeholderValues(user);
+    const key = String(user._id);
+    const thread = options.threads?.get(key);
     return {
       userId: user._id as Types.ObjectId,
       title: fillText(input.title, values),
+      subject: thread?.subject,
       subtitle: input.subtitle ? fillText(input.subtitle, values) : undefined,
       contentHtml: fillHtml(input.contentHtml, values),
       contentMarkdown: input.contentMarkdown ? fillText(input.contentMarkdown, values) : input.contentMarkdown,
-      cc: mergeCc(input.cc, memberCc?.get(String(user._id)), user.email),
+      cc: mergeCc(input.cc, options.memberCc?.get(key), user.email),
       bcc: input.bcc,
+      inReplyTo: thread?.inReplyTo,
+      references: thread?.references,
+      replyTo: thread?.replyTo,
+      attachments: [...(options.attachments ?? []), ...(options.memberAttachments?.get(key) ?? [])],
       scheduledAt: input.when,
       batchId,
       batchTitle: input.title,
-      userGroup,
+      userGroup: options.userGroup,
       createdBy: adminId,
     };
   }));
@@ -2159,6 +2249,53 @@ router.post(
 
 const MAX_GROUP_NAME_LENGTH = 80;
 const MAX_CC_PER_MEMBER = 10;
+
+async function parseGroupAttachments(
+  common: unknown,
+  perMemberRaw: unknown,
+  memberIds: Set<string>,
+  adminId: Types.ObjectId,
+): Promise<{ error: string; status: number } | { common: Types.ObjectId[]; perMember: Map<string, Types.ObjectId[]> }> {
+  const commonIds = await findOwnedAttachmentIds(common, adminId);
+  if (!commonIds) return { error: 'One or more attachments could not be found. Please re-attach and try again.', status: 400 };
+
+  const perMember = new Map<string, Types.ObjectId[]>();
+  if (perMemberRaw !== undefined && perMemberRaw !== null) {
+    if (typeof perMemberRaw !== 'object' || Array.isArray(perMemberRaw)) {
+      return { error: 'memberAttachments must map members to their files.', status: 400 };
+    }
+    for (const [memberId, ids] of Object.entries(perMemberRaw as Record<string, unknown>)) {
+      if (!memberIds.has(memberId)) return { error: 'Files were attached for someone who is not in this group.', status: 400 };
+      const owned = await findOwnedAttachmentIds(ids, adminId);
+      if (!owned) return { error: 'One or more attachments could not be found. Please re-attach and try again.', status: 400 };
+      if (owned.length) perMember.set(memberId, owned);
+    }
+  }
+
+  const tooMany = commonIds.length > MAX_ADMIN_ATTACHMENTS_PER_EMAIL ||
+    [...perMember.values()].some((ids) => commonIds.length + ids.length > MAX_ADMIN_ATTACHMENTS_PER_EMAIL);
+  if (tooMany) return { error: `Each email can have at most ${MAX_ADMIN_ATTACHMENTS_PER_EMAIL} attachments.`, status: 400 };
+
+  return { common: commonIds, perMember };
+}
+
+async function findGroupReplyParent(groupId: Types.ObjectId, replyToId: string) {
+  if (!Types.ObjectId.isValid(replyToId)) return null;
+  const sent = { userGroup: groupId, status: ScheduledEmailStatus.Sent, messageId: { $exists: true } };
+
+  const batch = await ScheduledEmail.find({ ...sent, batchId: replyToId }).lean();
+  if (batch.length) return { kind: 'separate' as const, parents: batch, recipientIds: new Set<string>() };
+
+  const combined = await ScheduledEmail.findOne({ ...sent, _id: replyToId, recipients: { $exists: true } }).lean();
+  if (combined) {
+    return {
+      kind: 'combined' as const,
+      parents: [combined],
+      recipientIds: new Set((combined.recipients ?? []).map(String)),
+    };
+  }
+  return null;
+}
 
 function parseMemberCc(
   raw: unknown,
@@ -2504,7 +2641,14 @@ router.post(
   async (req: Request, res: Response) => {
     const startedAt = Date.now();
     const { id } = req.params as { id: string };
-    const { mode, addressing, memberCc } = req.body as { mode?: string; addressing?: string; memberCc?: unknown };
+    const { mode, addressing, memberCc, attachmentIds, memberAttachments, replyToId } = req.body as {
+      mode?: string;
+      addressing?: string;
+      memberCc?: unknown;
+      attachmentIds?: unknown;
+      memberAttachments?: unknown;
+      replyToId?: string;
+    };
 
     if (!Types.ObjectId.isValid(id)) {
       res.status(400).json({ error: 'Invalid group id.' });
@@ -2562,6 +2706,30 @@ router.post(
         return;
       }
 
+      const memberIds = new Set(members.map((member) => String(member._id)));
+      const files = await parseGroupAttachments(attachmentIds, memberAttachments, memberIds, adminId);
+      if ('error' in files) {
+        res.status(files.status).json({ error: files.error });
+        return;
+      }
+      if (mode === 'combined' && files.perMember.size) {
+        res.status(400).json({ error: 'Different files for each member only work when each member gets a separate email.' });
+        return;
+      }
+
+      const reply = replyToId ? await findGroupReplyParent(groupId, replyToId) : null;
+      if (replyToId && !reply) {
+        res.status(409).json({
+          error: 'That email cannot be replied to: it was sent before replies were supported, or has not been sent yet.',
+          reason: 'no_thread',
+        });
+        return;
+      }
+      if (reply && mode === 'combined' && reply.kind !== 'combined') {
+        res.status(400).json({ error: 'Separate emails can only be replied to with separate emails.' });
+        return;
+      }
+
       if (mode === 'separate') {
         const ccUserIds = [...new Set([...ccPicks.entries.values()].flat())];
         const ccUsers = ccUserIds.length
@@ -2576,11 +2744,31 @@ router.post(
           [...ccPicks.entries].map(([memberId, ids]) => [memberId, ids.map((ccId) => emailById.get(ccId)!)]),
         );
 
-        res.status(201).json(await sendSeparately(members, parsed.input, adminId, startedAt, groupId, ccByMember));
+        const threads = new Map<string, { inReplyTo: string; references: string[]; subject: string; replyTo: Types.ObjectId }>();
+        if (reply) {
+          for (const member of members) {
+            const key = String(member._id);
+            const parent = reply.kind === 'combined'
+              ? (reply.recipientIds.has(key) ? reply.parents[0] : undefined)
+              : reply.parents.find((record) => String(record.user) === key);
+            const thread = parent ? replyThread(parent) : null;
+            if (parent && thread) threads.set(key, { ...thread, replyTo: parent._id as Types.ObjectId });
+          }
+        }
+
+        const result = await sendSeparately(members, parsed.input, adminId, startedAt, {
+          userGroup: groupId,
+          memberCc: ccByMember,
+          attachments: files.common,
+          memberAttachments: files.perMember,
+          threads,
+        });
+        res.status(201).json(reply ? { ...result, threaded: threads.size, unthreaded: members.length - threads.size } : result);
         return;
       }
 
       const input = parsed.input;
+      const combinedThread = reply ? replyThread(reply.parents[0]) : null;
       const record = await createScheduledEmail({
         recipients: members.map((member) => member._id as Types.ObjectId),
         addressing: addressing === CombinedAddressing.Bcc ? CombinedAddressing.Bcc : CombinedAddressing.To,
@@ -2591,6 +2779,11 @@ router.post(
         contentMarkdown: input.contentMarkdown,
         cc: input.cc,
         bcc: input.bcc,
+        subject: combinedThread?.subject,
+        inReplyTo: combinedThread?.inReplyTo,
+        references: combinedThread?.references,
+        replyTo: reply ? (reply.parents[0]._id as Types.ObjectId) : undefined,
+        attachments: files.common,
         scheduledAt: input.when,
         createdBy: adminId,
       });
@@ -2657,6 +2850,26 @@ router.get(
             createdAt: { $min: '$createdAt' },
             createdBy: { $first: '$createdBy' },
             lastError: { $max: '$lastError' },
+            replyable: {
+              $max: {
+                $cond: [
+                  { $and: [{ $eq: ['$status', ScheduledEmailStatus.Sent] }, { $ifNull: ['$messageId', false] }] },
+                  true,
+                  false,
+                ],
+              },
+            },
+            isReply: { $max: { $cond: [{ $ifNull: ['$replyTo', false] }, true, false] } },
+            missingThread: {
+              $sum: {
+                $cond: [
+                  { $and: [{ $eq: ['$status', ScheduledEmailStatus.Sent] }, { $not: [{ $ifNull: ['$messageId', false] }] }] },
+                  1,
+                  0,
+                ],
+              },
+            },
+            attachmentCount: { $max: { $size: { $ifNull: ['$attachments', []] } } },
           },
         },
         { $sort: { createdAt: -1 } },
@@ -2683,10 +2896,49 @@ router.get(
         createdAt: row.createdAt,
         sentBy: row.createdBy ? creatorNames.get(String(row.createdBy)) ?? null : null,
         lastError: row.lastError ?? null,
+        replyable: !!row.replyable,
+        isReply: !!row.isReply,
+        missingThread: row.missingThread ?? 0,
+        attachmentCount: row.attachmentCount ?? 0,
       })));
     } catch (err) {
       console.error('[admin/user-groups/:id/emails]', err);
       res.status(500).json({ error: 'Failed to fetch the group emails.' });
+    }
+  },
+);
+
+router.post(
+  '/user-groups/:id/emails/:entryId/recover',
+  requireAdminAuth,
+  requirePermission(Permission.EmailUsers),
+  async (req: Request, res: Response) => {
+    const { id, entryId } = req.params as { id: string; entryId: string };
+    if (!Types.ObjectId.isValid(id) || !Types.ObjectId.isValid(entryId)) {
+      res.status(400).json({ error: 'Invalid id.' });
+      return;
+    }
+
+    try {
+      const records = await ScheduledEmail.find({
+        userGroup: id,
+        status: ScheduledEmailStatus.Sent,
+        $or: [{ batchId: entryId }, { _id: entryId }],
+      });
+      if (!records.length) {
+        res.status(404).json({ error: 'No sent email found to enable replies for.' });
+        return;
+      }
+
+      const result = await recoverMessageIds(records);
+      res.json({ ...result, mailbox: sentMailboxAccount() });
+    } catch (err) {
+      if (err instanceof MailboxAccessError) {
+        res.status(502).json({ error: `${err.message}. Check that IMAP is enabled for this account.`, reason: 'mailbox_unavailable' });
+        return;
+      }
+      console.error('[admin/user-groups/:id/emails/:entryId/recover]', err);
+      res.status(500).json({ error: 'Failed to enable replies for that email.' });
     }
   },
 );

@@ -2841,3 +2841,89 @@ a.form-submit {
   font-size: 13px;
   color: var(--text-secondary);
 }
+
+.reply-banner {
+  margin: -8px 0 16px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--accent);
+  border-radius: 4px;
+  background: var(--accent-dim);
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.reply-banner[hidden] {
+  display: none;
+}
+
+.attachment-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.attachment-list[hidden],
+.attachment-list:empty {
+  display: none;
+}
+
+.attachment-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.attachment-item.is-error {
+  border-color: #c62828;
+}
+
+.attachment-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.attachment-meta {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.attachment-item.is-error .attachment-meta {
+  color: #c62828;
+}
+
+.member-files-cell {
+  min-width: 0;
+}
+
+.member-files-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.member-files-input:focus-visible + .member-files-btn {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.member-files-btn {
+  display: inline-block;
+  margin: 4px 0 0;
+  letter-spacing: normal;
+  text-transform: none;
+  cursor: pointer;
+}
