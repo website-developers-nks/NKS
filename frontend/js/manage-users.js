@@ -733,6 +733,9 @@
         detailField('Sent by', email.sentBy ? email.sentBy.name + ' (' + email.sentBy.email + ')' : 'Unknown'),
         detailField('Subject', email.subject),
         detailField('In reply to', email.replyTo ? email.replyTo.subject : null),
+        detailField('Accepted by mail server', email.delivery && email.delivery.accepted.length ? email.delivery.accepted.join(', ') : null),
+        detailField('Refused by mail server', email.delivery && email.delivery.rejected.length ? email.delivery.rejected.join(', ') : null),
+        detailField('Mail server reply', email.delivery ? email.delivery.serverResponse || email.delivery.error : null),
         detailField('Attachments', email.attachments && email.attachments.length
           ? email.attachments.map(function (file) { return file.name; }).join(', ')
           : null),

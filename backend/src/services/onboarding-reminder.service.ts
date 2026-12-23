@@ -101,6 +101,7 @@ export async function sendReminderFor(auth: IOnboardingAuth, now: Date = new Dat
         references: inviteMessageId ? [inviteMessageId] : undefined,
       },
     ),
+    { onboardingAuth: auth._id as Types.ObjectId, user: user._id as Types.ObjectId },
   );
 
   await markReminded(auth, now, true);

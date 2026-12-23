@@ -62,6 +62,8 @@ function defaultSender(): EmailAddress {
 export abstract class BaseEmail {
   abstract readonly type: string;
 
+  readonly sensitive: boolean = false;
+
   readonly to: EmailAddress | EmailAddress[];
   readonly from: EmailAddress;
   readonly subject: string;

@@ -112,6 +112,13 @@ export async function deliverScheduledEmail(record: IScheduledEmail): Promise<De
           messageId,
         },
       ),
+      {
+        scheduledEmail: claimed._id as Types.ObjectId,
+        user: isCombined ? undefined : (claimed.user as IUser | undefined)?._id as Types.ObjectId | undefined,
+        createdBy: claimed.createdBy,
+        batchId: claimed.batchId,
+        userGroup: claimed.userGroup,
+      },
     );
 
     await ScheduledEmail.updateOne(

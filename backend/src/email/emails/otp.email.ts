@@ -19,6 +19,8 @@ const PURPOSE_LABEL: Record<string, string> = {
 export class OtpEmail extends BaseEmail {
   readonly type = 'otp' as const;
 
+  readonly sensitive = true;
+
   private readonly data: OtpEmailData;
 
   constructor(to: EmailAddress, data: OtpEmailData, overrides?: Partial<BaseEmailInit>) {

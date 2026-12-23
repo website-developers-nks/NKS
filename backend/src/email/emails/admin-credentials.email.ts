@@ -12,6 +12,8 @@ export interface AdminCredentialsEmailData {
 export class AdminCredentialsEmail extends BaseEmail {
   readonly type = 'admin-credentials' as const;
 
+  readonly sensitive = true;
+
   private readonly data: AdminCredentialsEmailData;
 
   constructor(to: EmailAddress, data: AdminCredentialsEmailData, overrides?: Partial<BaseEmailInit>) {

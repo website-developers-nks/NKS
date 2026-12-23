@@ -231,6 +231,7 @@ export async function sendOnboardingOtp(onboardingKey: string): Promise<SendOtpR
       { otp: otpCode, expiresInMinutes: Math.floor(OTP_TTL_SECONDS / 60), purpose: 'onboarding' },
       { from: sender },
     ),
+    { onboardingAuth: auth._id as Types.ObjectId, user: user._id as Types.ObjectId },
   );
   const nextResendAt = new Date(now + RESEND_COOLDOWN_SECONDS * 1000).toISOString();
   return { sent: true, resendCount: newSendCount, nextResendAt };

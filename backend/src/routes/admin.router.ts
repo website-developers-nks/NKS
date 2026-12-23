@@ -25,6 +25,7 @@ import { Permission, PermissionGroup, IPermissionGroup } from '../db/models/perm
 import { MessageTemplate } from '../db/models/message-template.model';
 import { ScheduledEmail, ScheduledEmailStatus, CombinedAddressing } from '../db/models/scheduled-email.model';
 import { UserGroup, IUserGroup } from '../db/models/user-group.model';
+import { EmailLog } from '../db/models/email-log.model';
 import { SheetConfig } from '../db/models/sheet-config.model';
 import { DriveConfig, IDriveConfig } from '../db/models/drive-config.model';
 import { requireAdminAuth, requirePermission } from '../middleware/admin-auth.middleware';
@@ -307,6 +308,7 @@ router.post('/create-user', requireAdminAuth, requirePermission(Permission.Manag
           },
           { from: getSenderByCompany(Company.NKSR) },
         ),
+        { user: user._id as Types.ObjectId, createdBy: req.admin!._id as Types.ObjectId },
       );
     } catch (err) {
       console.error('[admin/create-user] credentials email failed, rolling back', err);
@@ -502,6 +504,7 @@ router.post('/register-onboarding', requireAdminAuth, requirePermission(Permissi
             attachments,
           },
         ),
+        { onboardingAuth: auth._id as Types.ObjectId, user: user._id as Types.ObjectId, createdBy: req.admin!._id as Types.ObjectId },
       );
     } catch (sendErr) {
       await OnboardingAuth.deleteOne({ _id: auth._id }).catch(() => undefined);
@@ -1690,6 +1693,13 @@ router.get(
 
       const thread = email.onboardingAuth as IOnboardingAuth | undefined;
 
+      const lastLog = await EmailLog.findOne(
+        { scheduledEmail: email._id },
+        { status: 1, accepted: 1, rejected: 1, smtpResponse: 1, error: 1, durationMs: 1, createdAt: 1 },
+      )
+        .sort({ createdAt: -1 })
+        .lean();
+
       let batch: { id: string; total: number; pending: number } | null = null;
       if (email.batchId) {
         const [total, pending] = await Promise.all([
@@ -1712,6 +1722,16 @@ router.get(
         addressing: email.addressing ?? null,
         attachments: (email.attachments ?? []).map((file) => ({ name: file.originalName, sizeBytes: file.sizeBytes })),
         replyTo: email.replyTo ? { subject: email.replyTo.subject || email.replyTo.title } : null,
+        delivery: lastLog
+          ? {
+              status: lastLog.status,
+              accepted: lastLog.accepted,
+              rejected: lastLog.rejected,
+              serverResponse: lastLog.smtpResponse ?? null,
+              error: lastLog.error ?? null,
+              at: lastLog.createdAt,
+            }
+          : null,
         recipients: Array.isArray(email.recipients) ? email.recipients.map(person).filter(Boolean) : null,
         cc: email.cc ?? [],
         bcc: email.bcc ?? [],
@@ -3327,6 +3347,7 @@ router.post('/login', loginLimiter, async (req: Request, res: Response) => {
         { otp, expiresInMinutes: Math.floor(ADMIN_LOGIN_OTP_TTL_SECONDS / 60), purpose: 'login' },
         { from: getSenderByCompany(Company.NKSR) },
       ),
+      { user: user._id as Types.ObjectId },
     );
 
     res.json({ auth: false, otpRequired: true, userId });

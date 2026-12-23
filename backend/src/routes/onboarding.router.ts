@@ -407,6 +407,7 @@ router.get('/submit-data', requireOnboardingAuth, async (req: Request, res: Resp
           references: inviteMessageId ? [inviteMessageId] : undefined,
         },
       ),
+      { onboardingAuth: auth.auth._id as Types.ObjectId, user: u._id as Types.ObjectId },
     ).catch((err) => console.error('[onboarding/submit-data] email failed:', err));
 
     res.json({ submitted: true });
