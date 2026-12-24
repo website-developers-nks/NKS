@@ -163,6 +163,11 @@
       });
       tabPanels.forEach(function (panel) { panel.hidden = panel.dataset.tabPanel !== name; });
       if (name === 'emails') loadEmails();
+      if (name === 'details') renderDetails();
+    }
+
+    function panelShown(name) {
+      return tabPanels.some(function (panel) { return panel.dataset.tabPanel === name && !panel.hidden; });
     }
 
     tabs.forEach(function (tab) {
@@ -210,10 +215,12 @@
 
     function emailGroup(kind, replyTo) {
       if (!requireMembers()) return;
+      if (detailsDirty && !window.confirm('You have unsaved changes on the Details tab. Emails use the saved details only. Continue without your changes?')) return;
       var combined = kind === 'combined';
       composer.open({
         kind: kind,
         users: group.members,
+        fields: group.fields || [],
         url: API_BASE + '/user-groups/' + encodeURIComponent(group.id) + '/send-email',
         payload: { mode: kind },
         memberCc: !combined,
@@ -223,7 +230,7 @@
         description: combined
           ? 'One email to all ' + plural(group.members.length, 'member') + ' of "' + group.name + '". Choose below whether they can see each other\'s addresses.'
           : 'Each of the ' + plural(group.members.length, 'member') + ' of "' + group.name + '" gets their own separate email. Use Personalize to add their name.',
-        onSent: function () { if (!tabPanels[1].hidden) loadEmails(); }
+        onSent: function () { if (panelShown('emails')) loadEmails(); }
       });
     }
 
@@ -527,6 +534,335 @@
         });
     }
 
+    var detailsWrap = document.getElementById('gp-details-wrap');
+    var detailsState = document.getElementById('gp-details-state');
+    var addFieldBtn = document.getElementById('gp-add-field-btn');
+    var pasteBtn = document.getElementById('gp-paste-btn');
+    var saveDetailsBtn = document.getElementById('gp-save-details-btn');
+    var RESERVED_KEYS = ['firstname', 'lastname', 'fullname', 'email', 'if', 'else'];
+    var draftFields = [];
+    var draftValues = {};
+    var detailsDirty = false;
+    var newFieldCount = 0;
+
+    function keyFromLabel(label) {
+      var words = String(label || '').normalize('NFKD').replace(/[^A-Za-z0-9 ]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+      var key = words.map(function (word, index) {
+        return (index === 0 ? word.charAt(0).toLowerCase() : word.charAt(0).toUpperCase()) + word.slice(1);
+      }).join('');
+      return /^[0-9]/.test(key) ? 'field' + key : key;
+    }
+
+    function fieldKey(field) {
+      return field.key || keyFromLabel(field.label);
+    }
+
+    function resetDetailsDraft() {
+      draftFields = (group.fields || []).map(function (field) { return { id: field.key, key: field.key, label: field.label }; });
+      draftValues = {};
+      group.members.forEach(function (member) {
+        draftValues[member.id] = {};
+        draftFields.forEach(function (field) { draftValues[member.id][field.id] = (member.values && member.values[field.key]) || ''; });
+      });
+      setDetailsDirty(false);
+    }
+
+    function setDetailsDirty(dirty) {
+      detailsDirty = dirty;
+      saveDetailsBtn.disabled = !dirty;
+      detailsState.textContent = dirty ? 'Unsaved changes' : (draftFields.length ? 'All changes saved' : '');
+      detailsState.classList.toggle('is-dirty', dirty);
+    }
+
+    function renderDetails() {
+      if (!group) return;
+      detailsWrap.innerHTML = '';
+      if (!group.members.length) {
+        var none = document.createElement('p');
+        none.className = 'group-details-empty';
+        none.textContent = 'Add members to the group first, then fill in their details here.';
+        detailsWrap.appendChild(none);
+        return;
+      }
+      if (!draftFields.length) {
+        var empty = document.createElement('p');
+        empty.className = 'group-details-empty';
+        empty.textContent = 'No details yet. Use "Add detail" to add a column such as Roommate, or "Paste from spreadsheet" to bring in several at once.';
+        detailsWrap.appendChild(empty);
+        return;
+      }
+
+      var table = document.createElement('table');
+      table.className = 'group-details-table';
+      var head = document.createElement('thead');
+      var headRow = document.createElement('tr');
+      var memberHead = document.createElement('th');
+      memberHead.className = 'group-details-member';
+      memberHead.scope = 'col';
+      memberHead.textContent = 'Member';
+      headRow.appendChild(memberHead);
+
+      draftFields.forEach(function (field) {
+        var th = document.createElement('th');
+        th.scope = 'col';
+        var line = document.createElement('div');
+        line.className = 'group-details-head';
+        var label = document.createElement('input');
+        label.type = 'text';
+        label.maxLength = 60;
+        label.value = field.label;
+        label.setAttribute('aria-label', 'Detail name');
+        var code = document.createElement('span');
+        code.className = 'group-details-key';
+        code.textContent = '{{' + fieldKey(field) + '}}';
+        label.addEventListener('input', function () {
+          field.label = label.value;
+          code.textContent = fieldKey(field) ? '{{' + fieldKey(field) + '}}' : 'Use letters or numbers';
+          setDetailsDirty(true);
+        });
+        line.appendChild(label);
+        var remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'group-details-remove';
+        remove.innerHTML = '&#10005;';
+        remove.setAttribute('aria-label', 'Remove the ' + (field.label || 'new') + ' detail');
+        remove.addEventListener('click', function () {
+          if (!window.confirm('Remove "' + (field.label || 'this detail') + '" and its values for everyone? This takes effect when you save.')) return;
+          draftFields = draftFields.filter(function (entry) { return entry !== field; });
+          setDetailsDirty(true);
+          renderDetails();
+        });
+        line.appendChild(remove);
+        th.appendChild(line);
+        th.appendChild(code);
+        headRow.appendChild(th);
+      });
+      head.appendChild(headRow);
+      table.appendChild(head);
+
+      var body = document.createElement('tbody');
+      group.members.forEach(function (member) {
+        var row = document.createElement('tr');
+        var who = document.createElement('th');
+        who.scope = 'row';
+        who.className = 'group-details-member';
+        var name = document.createElement('div');
+        name.className = 'group-details-member-name';
+        name.textContent = fullName(member) || member.email;
+        who.appendChild(name);
+        var mail = document.createElement('div');
+        mail.className = 'group-details-member-email';
+        mail.textContent = member.email;
+        who.appendChild(mail);
+        row.appendChild(who);
+
+        draftFields.forEach(function (field) {
+          var cell = document.createElement('td');
+          var input = document.createElement('input');
+          input.type = 'text';
+          input.maxLength = 1000;
+          input.value = (draftValues[member.id] || {})[field.id] || '';
+          input.setAttribute('aria-label', (field.label || 'Detail') + ' for ' + (fullName(member) || member.email));
+          input.addEventListener('input', function () {
+            draftValues[member.id] = draftValues[member.id] || {};
+            draftValues[member.id][field.id] = input.value;
+            setDetailsDirty(true);
+          });
+          cell.appendChild(input);
+          row.appendChild(cell);
+        });
+        body.appendChild(row);
+      });
+      table.appendChild(body);
+      detailsWrap.appendChild(table);
+    }
+
+    function addField(label) {
+      newFieldCount += 1;
+      var field = { id: 'new-' + newFieldCount, key: '', label: label || '' };
+      draftFields.push(field);
+      setDetailsDirty(true);
+      return field;
+    }
+
+    addFieldBtn.addEventListener('click', function () {
+      addField('');
+      renderDetails();
+      var inputs = detailsWrap.querySelectorAll('thead input');
+      if (inputs.length) inputs[inputs.length - 1].focus();
+    });
+
+    function detailsProblem() {
+      var seen = {};
+      for (var i = 0; i < draftFields.length; i++) {
+        var label = draftFields[i].label.trim();
+        if (!label) return 'Every detail needs a name.';
+        var key = fieldKey(draftFields[i]);
+        if (!key) return '"' + label + '" needs at least one letter or number in its name.';
+        if (RESERVED_KEYS.indexOf(key.toLowerCase()) !== -1) return '"' + label + '" is already available as {{' + key + '}}. Pick another name.';
+        if (seen[key.toLowerCase()] || seen['label:' + label.toLowerCase()]) return 'There are two details called "' + label + '". Give each a different name.';
+        seen[key.toLowerCase()] = true;
+        seen['label:' + label.toLowerCase()] = true;
+      }
+      return null;
+    }
+
+    saveDetailsBtn.addEventListener('click', function () {
+      var problem = detailsProblem();
+      if (problem) {
+        showToast(problem, 'error');
+        return;
+      }
+      var fields = draftFields.map(function (field) {
+        return field.key ? { key: field.key, label: field.label.trim() } : { label: field.label.trim() };
+      });
+      var values = {};
+      group.members.forEach(function (member) {
+        var own = {};
+        draftFields.forEach(function (field) {
+          var value = ((draftValues[member.id] || {})[field.id] || '').trim();
+          if (value) own[fieldKey(field)] = value;
+        });
+        if (Object.keys(own).length) values[member.id] = own;
+      });
+
+      saveDetailsBtn.disabled = true;
+      saveDetailsBtn.textContent = 'Saving…';
+      request('PUT', '/user-groups/' + encodeURIComponent(group.id) + '/fields', { fields: fields, values: values })
+        .then(function (result) {
+          if (handleApiFailure(result)) return;
+          if (result.status === 200 && result.data) {
+            group.fields = result.data.fields;
+            group.members.forEach(function (member) { member.values = result.data.values[member.id] || {}; });
+            resetDetailsDraft();
+            renderDetails();
+            showToast('Details saved.', 'success');
+            return;
+          }
+          showToast((result.data && result.data.error) || 'Could not save the details.', 'error');
+          saveDetailsBtn.disabled = false;
+        })
+        .catch(function (err) {
+          console.error('[user-group] save details failed:', err);
+          showToast('Could not save the details.', 'error');
+          saveDetailsBtn.disabled = false;
+        })
+        .finally(function () { saveDetailsBtn.textContent = 'Save details'; });
+    });
+
+    window.addEventListener('beforeunload', function (event) {
+      if (!detailsDirty) return;
+      event.preventDefault();
+      event.returnValue = '';
+    });
+
+    var pasteForm = document.getElementById('gp-paste-form');
+    var pasteInput = document.getElementById('gp-paste-input');
+    var pasteStatus = document.getElementById('gp-paste-status');
+
+    pasteBtn.addEventListener('click', function () {
+      clearFormStatus(pasteStatus);
+      pasteInput.value = '';
+      showModal('gp-paste-modal');
+      pasteInput.focus();
+    });
+
+    function splitRows(text) {
+      var delimiter = text.indexOf('\t') !== -1 ? '\t' : ',';
+      var rows = [];
+      var row = [];
+      var cell = '';
+      var quoted = false;
+      for (var i = 0; i < text.length; i++) {
+        var ch = text[i];
+        if (quoted) {
+          if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; }
+          else if (ch === '"') quoted = false;
+          else cell += ch;
+        } else if (ch === '"' && cell === '') quoted = true;
+        else if (ch === delimiter) { row.push(cell); cell = ''; }
+        else if (ch === '\n' || ch === '\r') {
+          if (ch === '\r' && text[i + 1] === '\n') i++;
+          row.push(cell); rows.push(row); row = []; cell = '';
+        } else cell += ch;
+      }
+      if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+      return rows
+        .map(function (cells) { return cells.map(function (value) { return value.trim(); }); })
+        .filter(function (cells) { return cells.some(Boolean); });
+    }
+
+    pasteForm.addEventListener('submit', function (event) {
+      event.preventDefault();
+      clearFormStatus(pasteStatus);
+      var rows = splitRows(pasteInput.value);
+      if (rows.length < 2) {
+        setFormStatus(pasteStatus, 'Paste the header row and at least one row of values.', 'error');
+        return;
+      }
+      var header = rows[0];
+      var emailCol = -1;
+      var nameCol = -1;
+      header.forEach(function (title, index) {
+        var lower = title.toLowerCase().replace(/[^a-z]/g, '');
+        if (emailCol === -1 && /^(email|emailaddress|emailid|mail)$/.test(lower)) emailCol = index;
+        else if (nameCol === -1 && /^(name|fullname|member|intern|employee|candidate)$/.test(lower)) nameCol = index;
+      });
+      if (emailCol === -1 && nameCol === -1) {
+        setFormStatus(pasteStatus, 'Add a column called Email or Name so each row can be matched to a member.', 'error');
+        return;
+      }
+
+      var byEmail = {};
+      var byName = {};
+      group.members.forEach(function (member) {
+        byEmail[String(member.email || '').toLowerCase()] = member;
+        var name = fullName(member).toLowerCase().replace(/\s+/g, ' ');
+        if (name) byName[name] = byName[name] === undefined ? member : null;
+      });
+
+      var columns = [];
+      header.forEach(function (title, index) {
+        if (index === emailCol || index === nameCol || !title) return;
+        var existing = draftFields.filter(function (field) { return field.label.trim().toLowerCase() === title.toLowerCase(); })[0];
+        columns.push({ index: index, field: existing || null, title: title });
+      });
+      if (!columns.length) {
+        setFormStatus(pasteStatus, 'There are no detail columns to fill in besides Email and Name.', 'error');
+        return;
+      }
+
+      var matched = [];
+      var unmatched = [];
+      rows.slice(1).forEach(function (cells) {
+        var member = emailCol !== -1 && cells[emailCol] ? byEmail[cells[emailCol].toLowerCase()] : null;
+        if (!member && nameCol !== -1 && cells[nameCol]) member = byName[cells[nameCol].toLowerCase().replace(/\s+/g, ' ')] || null;
+        if (!member) {
+          unmatched.push(cells[emailCol] || cells[nameCol] || 'a row');
+          return;
+        }
+        matched.push({ member: member, cells: cells });
+      });
+      if (!matched.length) {
+        setFormStatus(pasteStatus, 'None of the rows matched a member of this group. Check the emails or names.', 'error');
+        return;
+      }
+
+      columns.forEach(function (column) { if (!column.field) column.field = addField(column.title); });
+      matched.forEach(function (entry) {
+        draftValues[entry.member.id] = draftValues[entry.member.id] || {};
+        columns.forEach(function (column) { draftValues[entry.member.id][column.field.id] = entry.cells[column.index] || ''; });
+      });
+      setDetailsDirty(true);
+      renderDetails();
+      closeModal();
+      var message = 'Filled in ' + people(matched.length) + '. Check the table, then click Save details.';
+      if (unmatched.length) {
+        message += ' Not matched: ' + unmatched.slice(0, 5).join(', ') + (unmatched.length > 5 ? ' and ' + (unmatched.length - 5) + ' more' : '') + '.';
+      }
+      showToast(message, unmatched.length ? 'error' : 'success');
+    });
+
     var STATUS_BADGES = {
       sent: { className: 'status-completed', label: 'Sent' },
       pending: { className: 'status-pending', label: 'Scheduled' },
@@ -727,8 +1063,15 @@
           }
           var firstLoad = !group;
           group = result.data;
+          group.fields = group.fields || [];
           renderHeader();
           renderMembers();
+          if (detailsDirty) {
+            group.members.forEach(function (member) { draftValues[member.id] = draftValues[member.id] || {}; });
+          } else {
+            resetDetailsDraft();
+          }
+          if (panelShown('details')) renderDetails();
           if (firstLoad) {
             renderActions();
             showPanel('gp-content-panel');

@@ -19,10 +19,10 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap"></noscript>
 
-  <link rel="stylesheet" href="css/styles.css?v=1798012605">
-  <link rel="stylesheet" href="css/accessibility.css?v=1798012605">
+  <link rel="stylesheet" href="css/styles.css?v=1798127716">
+  <link rel="stylesheet" href="css/accessibility.css?v=1798127716">
 
-  <link rel="stylesheet" href="css/admin.css?v=1798012605">
+  <link rel="stylesheet" href="css/admin.css?v=1798127716">
 </head>
 <body>
   <div id="splash" role="status" aria-label="Loading">
@@ -101,6 +101,7 @@
 
         <div class="admin-tabs" role="tablist">
           <button type="button" class="admin-tab is-active" data-tab="members" role="tab" aria-selected="true" id="gp-tab-members">Members</button>
+          <button type="button" class="admin-tab" data-tab="details" role="tab" aria-selected="false" id="gp-tab-details">Details</button>
           <button type="button" class="admin-tab" data-tab="emails" role="tab" aria-selected="false" id="gp-tab-emails">Emails sent</button>
         </div>
 
@@ -110,6 +111,17 @@
             <button type="button" class="onboarding-row-btn" id="gp-add-members-btn" hidden>Add members</button>
           </div>
           <div class="onboardings-list users-list" id="gp-members-list"></div>
+        </div>
+
+        <div class="admin-tab-panel" data-tab-panel="details" hidden>
+          <p class="body-text group-emails-intro">Add your own details for each member, such as their roommate or hotel. Each detail can be used in "Email each member separately", for example {{roommate}}, and saved details stay here for future emails.</p>
+          <div class="onboardings-toolbar group-details-toolbar">
+            <button type="button" class="onboarding-row-btn" id="gp-add-field-btn">Add detail</button>
+            <button type="button" class="onboarding-row-btn" id="gp-paste-btn">Paste from spreadsheet</button>
+            <span class="group-details-state" id="gp-details-state" aria-live="polite"></span>
+            <button type="button" class="onboarding-row-btn is-primary" id="gp-save-details-btn" disabled>Save details</button>
+          </div>
+          <div class="group-details-scroll" id="gp-details-wrap"></div>
         </div>
 
         <div class="admin-tab-panel" data-tab-panel="emails" hidden>
@@ -184,6 +196,31 @@
     </div>
   </div>
 
+  <div class="admin-modal" id="gp-paste-modal" data-expandable hidden>
+    <div class="admin-modal-backdrop" data-modal-close></div>
+    <div class="admin-modal-dialog is-wide" role="dialog" aria-modal="true" aria-labelledby="gp-paste-title">
+      <button type="button" class="admin-modal-expand" data-modal-expand aria-label="Expand to full screen" aria-pressed="false" title="Expand">
+        <svg class="icon-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/>
+        </svg>
+        <svg class="icon-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5"/>
+        </svg>
+      </button>
+      <button type="button" class="admin-modal-close" aria-label="Close" data-modal-close>&#10005;</button>
+      <h3 id="gp-paste-title">Paste from Spreadsheet</h3>
+      <p class="body-text">In Excel or Google Sheets, select the cells including the header row and copy them. The table needs an <strong>Email</strong> or <strong>Name</strong> column so each row can be matched to a member. Every other column becomes a detail, and columns with the same name as an existing detail fill it in.</p>
+      <form class="admin-form" id="gp-paste-form" novalidate>
+        <div class="form-group">
+          <label for="gp-paste-input">Copied cells</label>
+          <textarea id="gp-paste-input" rows="10" placeholder="Email&#9;Roommate&#9;Hotel&#10;asha@example.com&#9;Jatsya Jariwala&#9;FlxHo Horizon ONE"></textarea>
+        </div>
+        <button type="submit" class="form-submit">Fill in the table</button>
+        <div class="form-status" id="gp-paste-status" role="alert" aria-live="polite"></div>
+      </form>
+    </div>
+  </div>
+
   <div class="admin-modal" id="gp-edit-modal" data-expandable hidden>
     <div class="admin-modal-backdrop" data-modal-close></div>
     <div class="admin-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="gp-edit-title">
@@ -235,15 +272,15 @@
 
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
-  <script src="js/vendor/three.min.js?v=1798012605"></script>
-  <script src="js/vendor/marked.js?v=1798012605"></script>
-  <script src="js/markdown-email.js?v=1798012605"></script>
-  <script src="js/row-menu.js?v=1798012605"></script>
-  <script src="js/bundle-b.js?v=1798012605"></script>
-  <script src="js/modal-expand.js?v=1798012605"></script>
-  <script src="js/modal-a11y.js?v=1798012605"></script>
-  <script src="js/email-composer.js?v=1798012605"></script>
-  <script src="js/user-group.js?v=1798012605"></script>
+  <script src="js/vendor/three.min.js?v=1798127716"></script>
+  <script src="js/vendor/marked.js?v=1798127716"></script>
+  <script src="js/markdown-email.js?v=1798127716"></script>
+  <script src="js/row-menu.js?v=1798127716"></script>
+  <script src="js/bundle-b.js?v=1798127716"></script>
+  <script src="js/modal-expand.js?v=1798127716"></script>
+  <script src="js/modal-a11y.js?v=1798127716"></script>
+  <script src="js/email-composer.js?v=1798127716"></script>
+  <script src="js/user-group.js?v=1798127716"></script>
 
 </body>
 </html>

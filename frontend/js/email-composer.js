@@ -2,8 +2,9 @@
   'use strict';
 
   var PLACEHOLDER_KEYS = ['firstName', 'lastName', 'fullName', 'email'];
-  var PLAIN_PLACEHOLDER = /\{\{\s*([A-Za-z_]+)\s*\}\}/g;
-  var ENCODED_PLACEHOLDER = /%7B%7B(?:%20)*([A-Za-z_]+)(?:%20)*%7D%7D/gi;
+  var NAME = '[A-Za-z_][A-Za-z0-9_]*';
+  var TOKEN_SOURCE = '\\{\\{\\s*(?:(#if|/if|else)\\b\\s*(' + NAME + ')?|(' + NAME + '))\\s*\\}\\}';
+  var ENCODED_SOURCE = '%7B%7B(?:%20)*(' + NAME + ')(?:%20)*%7D%7D';
 
   var THREAD_COMPANY_LABELS = {
     nksecurities: 'NK Securities',
@@ -120,8 +121,14 @@
                 '<button type="button" class="markdown-toolbar-btn" data-placeholder="lastName">Last name</button>' +
                 '<button type="button" class="markdown-toolbar-btn" data-placeholder="fullName">Full name</button>' +
                 '<button type="button" class="markdown-toolbar-btn" data-placeholder="email">Email</button>' +
+                '<span id="se-field-buttons" class="placeholder-field-buttons"></span>' +
               '</div>' +
-              '<p class="markdown-hint">Adds a placeholder such as {{firstName}} where your cursor is, in the title, subtitle or message. Each person sees their own details.</p>' +
+              '<div class="placeholder-bar" id="se-condition-bar" role="group" aria-labelledby="se-condition-label" hidden>' +
+                '<label class="placeholder-bar-label" id="se-condition-label" for="se-condition-field">Text that depends on</label>' +
+                '<div class="select-wrapper placeholder-select"><select id="se-condition-field"></select></div>' +
+                '<button type="button" class="markdown-toolbar-btn" id="se-condition-insert">Insert if / else</button>' +
+              '</div>' +
+              '<p class="markdown-hint" id="se-placeholder-hint">Adds a placeholder such as {{firstName}} where your cursor is, in the title, subtitle or message. Each person sees their own details.</p>' +
             '</div>' +
           '</div>' +
           '<div class="admin-tab-panel" data-se-panel="preview" hidden>' +
@@ -144,26 +151,89 @@
       '</form>' +
     '</div>';
 
-  function placeholderKey(name) {
-    var lower = name.toLowerCase();
-    for (var i = 0; i < PLACEHOLDER_KEYS.length; i++) {
-      if (PLACEHOLDER_KEYS[i].toLowerCase() === lower) return PLACEHOLDER_KEYS[i];
+  function TemplateError(message) { this.message = message; }
+
+  function parseTemplate(text) {
+    var root = [];
+    var stack = [];
+    function target() {
+      var top = stack[stack.length - 1];
+      if (!top) return root;
+      return top.inElse ? top.node.otherwise : top.node.then;
     }
-    return null;
+    var pattern = new RegExp(TOKEN_SOURCE, 'gi');
+    var last = 0;
+    var match;
+    while ((match = pattern.exec(text))) {
+      if (match.index > last) target().push({ kind: 'text', text: text.slice(last, match.index) });
+      last = match.index + match[0].length;
+      var block = match[1] ? match[1].toLowerCase() : '';
+      if (!block) {
+        target().push({ kind: 'var', name: match[3], raw: match[0] });
+        continue;
+      }
+      if (block === '#if') {
+        if (!match[2]) throw new TemplateError('Every {{#if}} needs a field name, such as {{#if roommate}}.');
+        var node = { kind: 'if', name: match[2], then: [], otherwise: [] };
+        target().push(node);
+        stack.push({ node: node, inElse: false });
+        continue;
+      }
+      var top = stack[stack.length - 1];
+      if (block === 'else') {
+        if (!top || top.inElse) throw new TemplateError('There is an {{else}} without a matching {{#if …}} before it.');
+        top.inElse = true;
+        continue;
+      }
+      if (!top) throw new TemplateError('There is an {{/if}} without a matching {{#if …}} before it.');
+      stack.pop();
+    }
+    if (last < text.length) target().push({ kind: 'text', text: text.slice(last) });
+    if (stack.length) throw new TemplateError('The {{#if ' + stack[stack.length - 1].node.name + '}} block has no matching {{/if}}.');
+    return root;
   }
 
-  function findPlaceholders(texts) {
-    var known = [];
-    var unknown = [];
-    texts.forEach(function (text) {
-      if (!text) return;
-      text.replace(PLAIN_PLACEHOLDER, function (whole, name) {
-        var list = placeholderKey(name) ? known : unknown;
-        if (list.indexOf(name) === -1) list.push(name);
-        return whole;
-      });
+  function collectNames(nodes, into) {
+    nodes.forEach(function (node) {
+      if (node.kind === 'var') into.push(node.name);
+      if (node.kind === 'if') {
+        into.push(node.name);
+        collectNames(node.then, into);
+        collectNames(node.otherwise, into);
+      }
     });
-    return { known: known, unknown: unknown };
+  }
+
+  function keyFinder(keys) {
+    var byLower = {};
+    keys.forEach(function (key) { byLower[key.toLowerCase()] = key; });
+    return function (name) { return Object.prototype.hasOwnProperty.call(byLower, name.toLowerCase()) ? byLower[name.toLowerCase()] : null; };
+  }
+
+  function checkTemplates(texts, keys) {
+    var find = keyFinder(keys);
+    var unknown = [];
+    var used = [];
+    var hasTokens = false;
+    for (var i = 0; i < texts.length; i++) {
+      var text = texts[i];
+      if (!text) continue;
+      var names = [];
+      try {
+        var nodes = parseTemplate(text);
+        if (nodes.some(function (node) { return node.kind !== 'text'; })) hasTokens = true;
+        collectNames(nodes, names);
+      } catch (err) {
+        if (err instanceof TemplateError) return { syntaxError: err.message, unknown: [], used: [], hasTokens: true };
+        throw err;
+      }
+      names.forEach(function (name) {
+        var key = find(name);
+        if (key) { if (used.indexOf(key) === -1) used.push(key); }
+        else if (unknown.indexOf(name) === -1) unknown.push(name);
+      });
+    }
+    return { unknown: unknown, used: used, hasTokens: hasTokens };
   }
 
   function tokens(names) {
@@ -173,12 +243,14 @@
   function placeholderValues(user) {
     var firstName = (user.firstName || '').trim();
     var lastName = (user.lastName || '').trim();
-    return {
-      firstName: firstName,
-      lastName: lastName,
-      fullName: [firstName, lastName].filter(Boolean).join(' '),
-      email: (user.email || '').trim()
-    };
+    var values = {};
+    var own = user.values || {};
+    Object.keys(own).forEach(function (key) { values[key] = own[key] == null ? '' : String(own[key]); });
+    values.firstName = firstName;
+    values.lastName = lastName;
+    values.fullName = [firstName, lastName].filter(Boolean).join(' ');
+    values.email = (user.email || '').trim();
+    return values;
   }
 
   function escapeHtml(value) {
@@ -190,27 +262,63 @@
       .replace(/'/g, '&#39;');
   }
 
-  function fillPlaceholders(text, values, asHtml) {
-    var out = text;
+  function renderNodes(nodes, find, values, escape, missing, mark) {
+    var out = '';
+    nodes.forEach(function (node) {
+      if (node.kind === 'text') { out += node.text; return; }
+      var key = find(node.name);
+      var value = key ? values[key] : undefined;
+      if (node.kind === 'var') {
+        if (!key) { out += node.raw; return; }
+        if (!String(value || '').trim()) {
+          if (missing.indexOf(key) === -1) missing.push(key);
+          out += mark ? mark(key) : escape(value || '');
+          return;
+        }
+        out += escape(value);
+        return;
+      }
+      var truthy = !!key && !!String(value || '').trim();
+      out += renderNodes(truthy ? node.then : node.otherwise, find, values, escape, missing, mark);
+    });
+    return out;
+  }
+
+  function renderTemplate(text, values, asHtml, mark) {
+    var find = keyFinder(Object.keys(values));
+    var missing = [];
+    var source = text;
     if (asHtml) {
-      out = out.replace(ENCODED_PLACEHOLDER, function (whole, name) {
-        var key = placeholderKey(name);
-        return key ? encodeURIComponent(values[key]) : whole;
+      source = source.replace(new RegExp(ENCODED_SOURCE, 'gi'), function (whole, name) {
+        var key = find(name);
+        if (!key) return whole;
+        if (!String(values[key] || '').trim() && missing.indexOf(key) === -1) missing.push(key);
+        return encodeURIComponent(values[key] || '');
       });
     }
-    return out.replace(PLAIN_PLACEHOLDER, function (whole, name) {
-      var key = placeholderKey(name);
-      if (!key) return whole;
-      return asHtml ? escapeHtml(values[key]) : values[key];
-    });
+    var out = renderNodes(parseTemplate(source), find, values, asHtml ? escapeHtml : function (v) { return v; }, missing, mark);
+    return { text: out, missing: missing };
+  }
+
+  function fillPlaceholders(text, values, asHtml) {
+    try {
+      return renderTemplate(text, values, asHtml).text;
+    } catch (err) {
+      if (err instanceof TemplateError) return text;
+      throw err;
+    }
   }
 
   var PLACEHOLDER_NAMES = { firstName: 'first name', lastName: 'last name', fullName: 'full name', email: 'email' };
 
-  function readableTemplate(text) {
-    return String(text || '').replace(PLAIN_PLACEHOLDER, function (whole, name) {
-      var key = placeholderKey(name);
-      return key ? '[' + PLACEHOLDER_NAMES[key] + ']' : whole;
+  function readableTemplate(text, fields) {
+    var labels = {};
+    Object.keys(PLACEHOLDER_NAMES).forEach(function (key) { labels[key.toLowerCase()] = PLACEHOLDER_NAMES[key]; });
+    (fields || []).forEach(function (field) { labels[field.key.toLowerCase()] = field.label; });
+    return String(text || '').replace(new RegExp(TOKEN_SOURCE, 'gi'), function (whole, block, blockName, name) {
+      if (block) return '';
+      var label = labels[name.toLowerCase()];
+      return label ? '[' + label + ']' : whole;
     });
   }
 
@@ -302,6 +410,11 @@
     var addressingSelect = $('se-addressing');
     var copyHint = $('se-copy-hint');
     var placeholderWrap = $('se-placeholder-wrap');
+    var fieldButtons = $('se-field-buttons');
+    var conditionBar = $('se-condition-bar');
+    var conditionField = $('se-condition-field');
+    var conditionInsert = $('se-condition-insert');
+    var placeholderHint = $('se-placeholder-hint');
     var scheduleInput = $('se-schedule');
     var templateSelect = $('se-template');
     var seTabs = Array.prototype.slice.call(modal.querySelectorAll('[data-se-tab]'));
@@ -314,22 +427,81 @@
       field.addEventListener('focus', function () { placeholderTarget = field; });
     });
 
-    Array.prototype.forEach.call(modal.querySelectorAll('[data-placeholder]'), function (btn) {
+    function insertAtCursor(token, selectFrom, selectLength) {
+      var active = document.activeElement;
+      var field = active === seTitle || active === seSubtitle || active === seContent
+        ? active
+        : (placeholderTarget || seContent);
+      var start = typeof field.selectionStart === 'number' ? field.selectionStart : field.value.length;
+      var end = typeof field.selectionEnd === 'number' ? field.selectionEnd : field.value.length;
+      field.value = field.value.slice(0, start) + token + field.value.slice(end);
+      field.focus();
+      if (typeof selectFrom === 'number') field.setSelectionRange(start + selectFrom, start + selectFrom + selectLength);
+      else field.setSelectionRange(start + token.length, start + token.length);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
+    function wirePlaceholderButton(btn) {
       btn.addEventListener('mousedown', function (event) { event.preventDefault(); });
-      btn.addEventListener('click', function () {
-        var active = document.activeElement;
-        var field = active === seTitle || active === seSubtitle || active === seContent
-          ? active
-          : (placeholderTarget || seContent);
-        var token = '{{' + btn.dataset.placeholder + '}}';
-        var start = typeof field.selectionStart === 'number' ? field.selectionStart : field.value.length;
-        var end = typeof field.selectionEnd === 'number' ? field.selectionEnd : field.value.length;
-        field.value = field.value.slice(0, start) + token + field.value.slice(end);
-        field.focus();
-        field.setSelectionRange(start + token.length, start + token.length);
-        field.dispatchEvent(new Event('input', { bubbles: true }));
-      });
+      btn.addEventListener('click', function () { insertAtCursor('{{' + btn.dataset.placeholder + '}}'); });
+    }
+
+    Array.prototype.forEach.call(modal.querySelectorAll('[data-placeholder]'), wirePlaceholderButton);
+
+    conditionInsert.addEventListener('mousedown', function (event) { event.preventDefault(); });
+    conditionInsert.addEventListener('click', function () {
+      var key = conditionField.value;
+      if (!key) return;
+      var label = (current.fields.filter(function (field) { return field.key === key; })[0] || {}).label || key;
+      var filled = 'Text when ' + label + ' is filled in, e.g. {{' + key + '}}';
+      var token = '{{#if ' + key + '}}' + filled + '{{else}}Text when ' + label + ' is empty{{/if}}';
+      insertAtCursor(token, ('{{#if ' + key + '}}').length, filled.length);
     });
+
+    function fieldKeys() {
+      return PLACEHOLDER_KEYS.concat((current && current.fields || []).map(function (field) { return field.key; }));
+    }
+
+    function fieldLabel(key) {
+      var field = (current && current.fields || []).filter(function (entry) { return entry.key === key; })[0];
+      return field ? field.label : (PLACEHOLDER_NAMES[key] || key);
+    }
+
+    function renderFieldControls() {
+      fieldButtons.innerHTML = '';
+      conditionField.innerHTML = '';
+      var fields = current.fields;
+      fields.forEach(function (field) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'markdown-toolbar-btn is-field';
+        btn.dataset.placeholder = field.key;
+        btn.textContent = field.label;
+        btn.title = '{{' + field.key + '}}';
+        wirePlaceholderButton(btn);
+        fieldButtons.appendChild(btn);
+      });
+      PLACEHOLDER_KEYS.map(function (key) { return { key: key, label: PLACEHOLDER_NAMES[key] }; })
+        .concat(fields)
+        .forEach(function (field, index) {
+          var opt = document.createElement('option');
+          opt.value = field.key;
+          opt.textContent = field.label.charAt(0).toUpperCase() + field.label.slice(1);
+          if (index === PLACEHOLDER_KEYS.length) opt.selected = true;
+          conditionField.appendChild(opt);
+        });
+      conditionBar.hidden = false;
+      placeholderHint.textContent = fields.length
+        ? 'Adds a placeholder such as {{' + fields[0].key + '}} where your cursor is. Each person sees their own details from the group\'s Details tab. Use "Insert if / else" for text that changes depending on whether a detail is filled in.'
+        : 'Adds a placeholder such as {{firstName}} where your cursor is, in the title, subtitle or message. Each person sees their own details. Add more details, such as a roommate or hotel, on the group\'s Details tab.';
+      if (!current.groupFields) {
+        placeholderHint.textContent = 'Adds a placeholder such as {{firstName}} where your cursor is, in the title, subtitle or message. Each person sees their own details. Use "Insert if / else" for text that changes depending on whether a detail is filled in.';
+      }
+    }
+
+    function missingMark(key) {
+      return '<mark class="preview-missing">[no ' + escapeHtml(fieldLabel(key)) + ']</mark>';
+    }
 
     function personalized() {
       return current && current.kind !== 'combined';
@@ -346,7 +518,16 @@
       var user = previewRecipient();
       var values = user ? placeholderValues(user) : null;
       var html = window.NKSMarkdown.toEmailHtml(seContent.value);
-      sePreviewBody.innerHTML = values ? fillPlaceholders(html, values, true) : html;
+      var body = html;
+      if (values) {
+        try {
+          body = renderTemplate(html, values, true, missingMark).text;
+        } catch (err) {
+          if (!(err instanceof TemplateError)) throw err;
+          body = '<p class="preview-missing">' + escapeHtml(err.message) + '</p>' + html;
+        }
+      }
+      sePreviewBody.innerHTML = body;
 
       var title = seTitle.value.trim();
       if (current && current.replyTo) {
@@ -1022,6 +1203,8 @@
         url: config.url,
         payload: config.payload || {},
         replyTo: config.replyTo || null,
+        fields: (config.fields || []).slice(),
+        groupFields: !!config.fields,
         onSent: config.onSent
       };
       var kind = current.kind;
@@ -1052,10 +1235,11 @@
       replyBanner.hidden = !current.replyTo;
       replyBanner.textContent = current.replyTo
         ? (kind === 'separate'
-          ? 'Replying to "' + readableTemplate(current.replyTo.title) + '". Each person\'s email arrives in the same conversation as the one they received.'
-          : 'Replying to "' + readableTemplate(current.replyTo.title) + '". It arrives in the same conversation.')
+          ? 'Replying to "' + readableTemplate(current.replyTo.title, current.fields) + '". Each person\'s email arrives in the same conversation as the one they received.'
+          : 'Replying to "' + readableTemplate(current.replyTo.title, current.fields) + '". It arrives in the same conversation.')
         : '';
       placeholderWrap.hidden = kind === 'combined';
+      renderFieldControls();
       sePreviewAsWrap.hidden = !(kind === 'separate' && current.users.length > 1);
       sePreviewAs.innerHTML = '';
       current.users.forEach(function (user) {
@@ -1120,18 +1304,42 @@
         return;
       }
 
-      var found = findPlaceholders([title, subtitle, markdown]);
-      if (kind === 'combined' && (found.known.length || found.unknown.length)) {
-        deps.setFormStatus(statusEl, tokens(found.known.concat(found.unknown)) +
+      var found = checkTemplates([title, subtitle, markdown], fieldKeys());
+      if (kind === 'combined' && found.hasTokens) {
+        deps.setFormStatus(statusEl, (found.used.concat(found.unknown).length ? tokens(found.used.concat(found.unknown)) : 'Placeholders and {{#if}} blocks') +
           ' cannot be used in one combined email, because everyone receives the same message. ' +
           'Choose "Email each member separately" to personalize it.', 'error');
+        return;
+      }
+      if (found.syntaxError) {
+        deps.setFormStatus(statusEl, found.syntaxError, 'error');
         return;
       }
       if (found.unknown.length) {
         deps.setFormStatus(statusEl, tokens(found.unknown) +
           (found.unknown.length === 1 ? ' is not a placeholder' : ' are not placeholders') +
-          '. Use ' + tokens(PLACEHOLDER_KEYS) + '.', 'error');
+          '. Use ' + tokens(fieldKeys()) + '.', 'error');
         return;
+      }
+      if (kind === 'separate' && current.fields.length) {
+        var customKeys = current.fields.map(function (field) { return field.key; });
+        var htmlForCheck = window.NKSMarkdown ? window.NKSMarkdown.toEmailHtml(markdown) : markdown;
+        var gaps = [];
+        current.users.forEach(function (user) {
+          var values = placeholderValues(user);
+          var missing = []
+            .concat(renderTemplate(title, values, false).missing)
+            .concat(subtitle ? renderTemplate(subtitle, values, false).missing : [])
+            .concat(renderTemplate(htmlForCheck, values, true).missing)
+            .filter(function (key, index, all) { return customKeys.indexOf(key) !== -1 && all.indexOf(key) === index; });
+          if (missing.length) gaps.push((userName(user) || user.email) + ' (' + missing.map(fieldLabel).join(', ') + ')');
+        });
+        if (gaps.length) {
+          var shown = gaps.slice(0, 5).join('; ') + (gaps.length > 5 ? '; and ' + (gaps.length - 5) + ' more' : '');
+          deps.setFormStatus(statusEl, (gaps.length === 1 ? 'One person is' : gaps.length + ' people are') +
+            ' missing details this email needs: ' + shown + '. Fill them in on the group\'s Details tab, or put that text inside an if / else so it is skipped when empty.', 'error');
+          return;
+        }
       }
 
       var threadValue = kind === 'single' && modeSelect.value === 'thread' ? threadSelect.value : '';

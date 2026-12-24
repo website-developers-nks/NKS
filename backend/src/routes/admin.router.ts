@@ -51,11 +51,14 @@ import {
 import { recoverMessageIds, sentMailboxAccount, MailboxAccessError } from '../services/email-recovery.service';
 import {
   EMAIL_PLACEHOLDERS,
-  fillHtml,
+  PlaceholderValues,
+  checkTemplate,
   fillText,
-  findKnownPlaceholders,
-  findUnknownPlaceholders,
+  hasBlocks,
+  hasTemplateTokens,
   placeholderValues,
+  renderHtml,
+  renderText,
 } from '../lib/email-placeholders';
 import { sendReminderFor } from '../services/onboarding-reminder.service';
 import { isGoogleSheetsConfigured, parseSpreadsheetId, getSpreadsheetInfo } from '../lib/google-sheets';
@@ -121,10 +124,46 @@ const ONBOARDING_DOC_FIELDS = [
 type OnboardingStatus = 'pending' | 'completed' | 'expired';
 const ONBOARDING_STATUS_ORDER: Record<OnboardingStatus, number> = { pending: 0, expired: 1, completed: 2 };
 
-function unknownPlaceholderMessage(names: string[]): string {
+function unknownPlaceholderMessage(names: string[], allowedKeys: readonly string[] = EMAIL_PLACEHOLDERS): string {
   const listed = names.map((name) => `{{${name}}}`).join(', ');
-  const allowed = EMAIL_PLACEHOLDERS.map((name) => `{{${name}}}`).join(', ');
+  const allowed = allowedKeys.map((name) => `{{${name}}}`).join(', ');
   return `${listed} ${names.length === 1 ? 'is not a placeholder' : 'are not placeholders'}. Use ${allowed}.`;
+}
+
+function templateError(texts: Array<string | undefined>, allowedKeys: readonly string[] = EMAIL_PLACEHOLDERS) {
+  const check = checkTemplate(texts, allowedKeys);
+  if (check.syntaxError) return { error: check.syntaxError, reason: 'template_syntax' };
+  if (check.unknown.length) return { error: unknownPlaceholderMessage(check.unknown, allowedKeys), reason: 'unknown_placeholder' };
+  return null;
+}
+
+function fillContentHtml(html: string, values: PlaceholderValues) {
+  const rendered = renderHtml(html, values);
+  if (!hasBlocks(html)) return rendered;
+  const repaired = sanitizeHtml(rendered.text, EXTRA_CONTENT_SANITIZE_OPTIONS).replace(/<p>\s*<\/p>\s*/g, '');
+  return { text: repaired, missing: rendered.missing };
+}
+
+const MAX_GROUP_FIELDS = 30;
+const MAX_FIELD_VALUE_LENGTH = 1000;
+const RESERVED_FIELD_KEYS = new Set([...EMAIL_PLACEHOLDERS.map((key) => key.toLowerCase()), 'if', 'else']);
+
+function fieldKeyFromLabel(label: string): string {
+  const words = label.normalize('NFKD').replace(/[^A-Za-z0-9 ]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+  const key = words
+    .map((word, index) => (index === 0 ? word.charAt(0).toLowerCase() : word.charAt(0).toUpperCase()) + word.slice(1))
+    .join('');
+  return /^[0-9]/.test(key) ? `field${key}` : key;
+}
+
+function groupFieldValues(group: { fields?: { key: string }[]; memberValues?: Map<string, Map<string, string>> | Record<string, Record<string, string>> }, userId: string): Record<string, string> {
+  const raw = group.memberValues instanceof Map ? group.memberValues.get(userId) : group.memberValues?.[userId];
+  const own: Record<string, string> = {};
+  for (const field of group.fields ?? []) {
+    const value = raw instanceof Map ? raw.get(field.key) : raw?.[field.key];
+    own[field.key] = typeof value === 'string' ? value : '';
+  }
+  return own;
 }
 
 const MAX_BULK_EMAIL_RECIPIENTS = 300;
@@ -1589,7 +1628,10 @@ router.delete(
       }
       await ScheduledEmail.deleteMany({ user: user._id });
       await ScheduledEmail.updateMany({ recipients: user._id }, { $pull: { recipients: user._id } });
-      await UserGroup.updateMany({ members: user._id }, { $pull: { members: user._id } });
+      await UserGroup.updateMany(
+        { members: user._id },
+        { $pull: { members: user._id }, $unset: { [`memberValues.${String(user._id)}`]: 1 } },
+      );
       await User.deleteOne({ _id: user._id });
 
       console.log('[admin/users/:id delete]', {
@@ -1906,9 +1948,9 @@ router.post(
       return;
     }
 
-    const unknownPlaceholders = findUnknownPlaceholders(title, subtitle, content, contentMarkdown);
-    if (unknownPlaceholders.length) {
-      res.status(400).json({ error: unknownPlaceholderMessage(unknownPlaceholders), reason: 'unknown_placeholder' });
+    const invalidTemplate = templateError([title, subtitle, content, contentMarkdown]);
+    if (invalidTemplate) {
+      res.status(400).json(invalidTemplate);
       return;
     }
 
@@ -2007,7 +2049,7 @@ router.post(
         title: fillText(title.trim(), values),
         subject: thread?.subject ?? emailThread?.subject,
         subtitle: subtitle?.trim() ? fillText(subtitle.trim(), values) : undefined,
-        contentHtml: fillHtml(sanitizeHtml(content, EXTRA_CONTENT_SANITIZE_OPTIONS), values),
+        contentHtml: fillContentHtml(sanitizeHtml(content, EXTRA_CONTENT_SANITIZE_OPTIONS), values).text,
         contentMarkdown: contentMarkdown ? fillText(contentMarkdown, values) : contentMarkdown,
         cc: toArray(cc),
         bcc: toArray(bcc),
@@ -2057,7 +2099,7 @@ interface ComposeInput {
 
 type ComposeResult = { input: ComposeInput } | { error: string; reason?: string };
 
-function parseCompose(body: Record<string, unknown>, personalized: boolean): ComposeResult {
+function parseCompose(body: Record<string, unknown>, personalized: boolean, allowedKeys: readonly string[] = EMAIL_PLACEHOLDERS): ComposeResult {
   const { title, subtitle, content, contentMarkdown, cc, bcc, scheduledAt } = body as {
     title?: string;
     subtitle?: string;
@@ -2071,17 +2113,15 @@ function parseCompose(body: Record<string, unknown>, personalized: boolean): Com
   if (!title || typeof title !== 'string' || !title.trim()) return { error: 'A title is required.' };
   if (!content || typeof content !== 'string' || !content.trim()) return { error: 'A message is required.' };
 
-  const unknownPlaceholders = findUnknownPlaceholders(title, subtitle, content, contentMarkdown);
-  if (unknownPlaceholders.length) {
-    return { error: unknownPlaceholderMessage(unknownPlaceholders), reason: 'unknown_placeholder' };
-  }
-
-  if (!personalized && findKnownPlaceholders(title, subtitle, content, contentMarkdown).length) {
+  if (!personalized && hasTemplateTokens(title, subtitle, content, contentMarkdown)) {
     return {
       error: 'Placeholders like {{firstName}} only work when each member gets a separate email.',
       reason: 'placeholder_in_combined',
     };
   }
+
+  const invalidTemplate = templateError([title, subtitle, content, contentMarkdown], allowedKeys);
+  if (invalidTemplate) return invalidTemplate;
 
   let when: Date | undefined;
   if (scheduledAt) {
@@ -2125,6 +2165,38 @@ interface SeparateSendOptions {
   attachments?: Types.ObjectId[];
   memberAttachments?: Map<string, Types.ObjectId[]>;
   threads?: Map<string, { inReplyTo: string; references: string[]; subject: string; replyTo: Types.ObjectId }>;
+  fieldValues?: Map<string, Record<string, string>>;
+}
+
+function recipientValues(user: Recipient, options: SeparateSendOptions): PlaceholderValues {
+  return { ...(options.fieldValues?.get(String(user._id)) ?? {}), ...placeholderValues(user) };
+}
+
+function missingFieldValues(users: Recipient[], input: ComposeInput, options: SeparateSendOptions, labels: Map<string, string>) {
+  const report: Array<{ id: string; name: string; fields: string[] }> = [];
+  for (const user of users) {
+    const values = recipientValues(user, options);
+    const missing = new Set<string>([
+      ...renderText(input.title, values).missing,
+      ...(input.subtitle ? renderText(input.subtitle, values).missing : []),
+      ...renderHtml(input.contentHtml, values).missing,
+    ]);
+    const fields = [...missing].filter((key) => labels.has(key)).map((key) => labels.get(key)!);
+    if (fields.length) {
+      report.push({
+        id: String(user._id),
+        name: [user.firstName, user.lastName].filter(Boolean).join(' ').trim() || user.email || String(user._id),
+        fields,
+      });
+    }
+  }
+  return report;
+}
+
+function missingValuesMessage(report: Array<{ name: string; fields: string[] }>): string {
+  const shown = report.slice(0, 5).map((entry) => `${entry.name} (${entry.fields.join(', ')})`);
+  const rest = report.length - shown.length;
+  return `${report.length === 1 ? 'One person is' : `${report.length} people are`} missing details this email needs: ${shown.join('; ')}${rest ? `; and ${rest} more` : ''}. Fill them in on the group's Details tab, or put that text inside {{#if …}}…{{else}}…{{/if}} so it is skipped when empty.`;
 }
 
 async function sendSeparately(
@@ -2137,7 +2209,7 @@ async function sendSeparately(
   const batchId = new Types.ObjectId();
 
   const records = await createScheduledEmails(users.map((user) => {
-    const values = placeholderValues(user);
+    const values = recipientValues(user, options);
     const key = String(user._id);
     const thread = options.threads?.get(key);
     return {
@@ -2145,7 +2217,7 @@ async function sendSeparately(
       title: fillText(input.title, values),
       subject: thread?.subject,
       subtitle: input.subtitle ? fillText(input.subtitle, values) : undefined,
-      contentHtml: fillHtml(input.contentHtml, values),
+      contentHtml: fillContentHtml(input.contentHtml, values).text,
       contentMarkdown: input.contentMarkdown ? fillText(input.contentMarkdown, values) : input.contentMarkdown,
       cc: mergeCc(input.cc, options.memberCc?.get(key), user.email),
       bcc: input.bcc,
@@ -2495,6 +2567,7 @@ router.get(
 
       res.json({
         ...serializeUserGroup(group),
+        fields: group.fields.map((field) => ({ key: field.key, label: field.label })),
         memberCount: members.length,
         createdBy: creator?.email ? { name: `${creator.firstName} ${creator.lastName}`.trim(), email: creator.email } : null,
         members: members.map((user) => ({
@@ -2504,6 +2577,7 @@ router.get(
           lastName: user.lastName,
           isAdmin: user.isAdmin,
           createdAt: user.createdAt,
+          values: groupFieldValues(group, user._id.toString()),
         })),
       });
     } catch (err) {
@@ -2639,7 +2713,7 @@ router.delete(
     try {
       const group = await UserGroup.findByIdAndUpdate(
         id,
-        { $pull: { members: new Types.ObjectId(userId) } },
+        { $pull: { members: new Types.ObjectId(userId) }, $unset: { [`memberValues.${userId}`]: 1 } },
         { returnDocument: 'after' },
       );
       if (!group) {
@@ -2650,6 +2724,99 @@ router.delete(
     } catch (err) {
       console.error('[admin/user-groups/:id/members remove]', err);
       res.status(500).json({ error: 'Failed to remove the member.' });
+    }
+  },
+);
+
+router.put(
+  '/user-groups/:id/fields',
+  requireAdminAuth,
+  requirePermission(Permission.ManageUsers, Permission.EmailUsers),
+  async (req: Request, res: Response) => {
+    const { id } = req.params as { id: string };
+    if (!Types.ObjectId.isValid(id)) {
+      res.status(400).json({ error: 'Invalid group id.' });
+      return;
+    }
+
+    const { fields, values } = (req.body ?? {}) as { fields?: unknown; values?: unknown };
+    if (!Array.isArray(fields)) {
+      res.status(400).json({ error: 'Fields must be a list.' });
+      return;
+    }
+    if (fields.length > MAX_GROUP_FIELDS) {
+      res.status(400).json({ error: `A group can have at most ${MAX_GROUP_FIELDS} fields.` });
+      return;
+    }
+    if (values !== undefined && (typeof values !== 'object' || values === null || Array.isArray(values))) {
+      res.status(400).json({ error: 'Invalid field values.' });
+      return;
+    }
+
+    const cleanFields: Array<{ key: string; label: string }> = [];
+    const seenKeys = new Set<string>();
+    const seenLabels = new Set<string>();
+    for (const entry of fields as Array<{ key?: unknown; label?: unknown }>) {
+      const label = typeof entry?.label === 'string' ? entry.label.trim() : '';
+      if (!label) {
+        res.status(400).json({ error: 'Every field needs a name.' });
+        return;
+      }
+      if (label.length > 60) {
+        res.status(400).json({ error: `"${label.slice(0, 20)}…" is too long. Keep field names under 60 characters.` });
+        return;
+      }
+      const key = typeof entry.key === 'string' && entry.key.trim() ? entry.key.trim() : fieldKeyFromLabel(label);
+      if (!/^[A-Za-z][A-Za-z0-9]*$/.test(key) || key.length > 40) {
+        res.status(400).json({ error: `"${label}" needs at least one letter or number in its name.` });
+        return;
+      }
+      if (RESERVED_FIELD_KEYS.has(key.toLowerCase())) {
+        res.status(400).json({ error: `"${label}" is already available as {{${key}}}, so it cannot be a field. Pick another name.` });
+        return;
+      }
+      if (seenKeys.has(key.toLowerCase()) || seenLabels.has(label.toLowerCase())) {
+        res.status(400).json({ error: `There are two fields called "${label}". Give each field a different name.` });
+        return;
+      }
+      seenKeys.add(key.toLowerCase());
+      seenLabels.add(label.toLowerCase());
+      cleanFields.push({ key, label });
+    }
+
+    try {
+      const group = await UserGroup.findById(id, { members: 1 }).lean();
+      if (!group) {
+        res.status(404).json({ error: 'Group not found.' });
+        return;
+      }
+
+      const memberIds = new Set((group.members ?? []).map(String));
+      const cleanValues: Record<string, Record<string, string>> = {};
+      for (const [memberId, raw] of Object.entries((values ?? {}) as Record<string, unknown>)) {
+        if (!memberIds.has(memberId) || typeof raw !== 'object' || raw === null) continue;
+        const own: Record<string, string> = {};
+        for (const field of cleanFields) {
+          const value = (raw as Record<string, unknown>)[field.key];
+          if (typeof value !== 'string' || !value.trim()) continue;
+          if (value.length > MAX_FIELD_VALUE_LENGTH) {
+            res.status(400).json({ error: `A value for "${field.label}" is too long. Keep each value under ${MAX_FIELD_VALUE_LENGTH} characters.` });
+            return;
+          }
+          own[field.key] = value.trim();
+        }
+        if (Object.keys(own).length) cleanValues[memberId] = own;
+      }
+
+      await UserGroup.updateOne({ _id: id }, { $set: { fields: cleanFields, memberValues: cleanValues } });
+      const saved = await UserGroup.findById(id);
+      res.json({
+        fields: saved!.fields.map((field) => ({ key: field.key, label: field.label })),
+        values: Object.fromEntries([...memberIds].map((memberId) => [memberId, groupFieldValues(saved!, memberId)])),
+      });
+    } catch (err) {
+      console.error('[admin/user-groups/:id/fields]', err);
+      res.status(500).json({ error: 'Failed to save the details.' });
     }
   },
 );
@@ -2685,16 +2852,17 @@ router.post(
       return;
     }
 
-    const parsed = parseCompose(req.body, mode === 'separate');
-    if ('error' in parsed) {
-      res.status(400).json({ error: parsed.error, reason: parsed.reason });
-      return;
-    }
-
     try {
       const group = await UserGroup.findById(id);
       if (!group) {
         res.status(404).json({ error: 'Group not found.' });
+        return;
+      }
+
+      const fieldLabels = new Map(group.fields.map((field) => [field.key, field.label]));
+      const parsed = parseCompose(req.body, mode === 'separate', [...EMAIL_PLACEHOLDERS, ...fieldLabels.keys()]);
+      if ('error' in parsed) {
+        res.status(400).json({ error: parsed.error, reason: parsed.reason });
         return;
       }
 
@@ -2776,13 +2944,21 @@ router.post(
           }
         }
 
-        const result = await sendSeparately(members, parsed.input, adminId, startedAt, {
+        const options: SeparateSendOptions = {
           userGroup: groupId,
           memberCc: ccByMember,
           attachments: files.common,
           memberAttachments: files.perMember,
           threads,
-        });
+          fieldValues: new Map(members.map((member) => [String(member._id), groupFieldValues(group, String(member._id))])),
+        };
+        const missing = missingFieldValues(members, parsed.input, options, fieldLabels);
+        if (missing.length) {
+          res.status(400).json({ error: missingValuesMessage(missing), reason: 'missing_values', missing });
+          return;
+        }
+
+        const result = await sendSeparately(members, parsed.input, adminId, startedAt, options);
         res.status(201).json(reply ? { ...result, threaded: threads.size, unthreaded: members.length - threads.size } : result);
         return;
       }
