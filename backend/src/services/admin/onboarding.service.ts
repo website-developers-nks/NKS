@@ -31,6 +31,7 @@ import { buildReminderEmail, onboardingUrlFor, sendReminderFor } from '../onboar
 import { AdminActor, ServiceError, assertPermission } from './actor';
 import { OnboardingStatus, onboardingStatus } from './onboarding-status';
 import { afterCursorFilter, decodeCursor, encodeCursor } from './pagination';
+import { dateRangeCondition, lowerDateBound, upperDateBound } from './date-bounds';
 import type { OnboardingBrief } from './users.service';
 import type { RenderedEmail, SendMeta } from './emails.service';
 
@@ -157,15 +158,6 @@ function enumValue<T extends string>(value: string | undefined, allowed: readonl
   return value as T;
 }
 
-function dateValue(value: string | undefined, name: string): Date | undefined {
-  if (value === undefined || value === null || value === '') return undefined;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    throw new ServiceError(400, `${name} is not a valid date. Use ISO 8601, e.g. 2026-12-29.`, 'invalid_filter');
-  }
-  return date;
-}
-
 export interface ListOnboardingsInput {
   status?: string;
   started?: boolean;
@@ -232,10 +224,12 @@ export async function listOnboardings(actor: AdminActor, input: ListOnboardingsI
     );
   }
 
-  const createdAfter = dateValue(input.createdAfter, 'createdAfter');
-  if (createdAfter) conditions.push({ createdAt: { $gte: createdAfter } });
-  const createdBefore = dateValue(input.createdBefore, 'createdBefore');
-  if (createdBefore) conditions.push({ createdAt: { $lte: createdBefore } });
+  const createdRange = dateRangeCondition(
+    'createdAt',
+    lowerDateBound(input.createdAfter, 'createdAfter'),
+    upperDateBound(input.createdBefore, 'createdBefore'),
+  );
+  if (createdRange) conditions.push(createdRange);
 
   if (input.groupId !== undefined && input.groupId !== null && input.groupId !== '') {
     if (!Types.ObjectId.isValid(input.groupId)) throw new ServiceError(400, 'Invalid group id.', 'invalid_id');
@@ -504,7 +498,7 @@ async function prepareInvite(actor: AdminActor, input: InviteInput, attachmentId
   let extraContentMarkdown = input.extraContentMarkdown;
   if (input.extraContent) {
     extraContentHtml = sanitizeHtml(input.extraContent, EMAIL_SANITIZE_OPTIONS);
-  } else if (input.extraContent === undefined && typeof input.markdown === 'string' && input.markdown.trim()) {
+  } else if (!input.extraContent && typeof input.markdown === 'string' && input.markdown.trim()) {
     const rendered = renderEmailMarkdown(input.markdown);
     extraContentHtml = rendered.html;
     extraContentMarkdown = rendered.markdown;
@@ -562,6 +556,10 @@ export function prepareOnboardingInviteWithAttachments(
   return prepareInvite(actor, input, attachmentIds);
 }
 
+export interface SendHooks {
+  beforeIrreversible?: () => Promise<void>;
+}
+
 function viaContext(meta: SendMeta): { via?: 'ai'; mcpClientName?: string } {
   if (meta.via !== 'ai') return {};
   return meta.mcpClientName ? { via: 'ai', mcpClientName: meta.mcpClientName } : { via: 'ai' };
@@ -571,6 +569,7 @@ export async function createInvitedOnboarding(
   actor: AdminActor,
   prepared: PreparedInvite,
   meta: SendMeta = {},
+  hooks: SendHooks = {},
 ): Promise<{ auth: IOnboardingAuth; user: IUser }> {
   assertPermission(actor, Permission.ManageOnboardings);
   const invite = prepared.invite;
@@ -600,6 +599,8 @@ export async function createInvitedOnboarding(
       throw new ServiceError(400, 'One or more attachments could not be found. Please re-attach and try again.');
     }
   }
+
+  await hooks.beforeIrreversible?.();
 
   const onboardingKey = randomUUID();
 
@@ -675,8 +676,9 @@ export async function executeOnboardingInvite(
   actor: AdminActor,
   prepared: PreparedInvite,
   meta: SendMeta = {},
+  hooks: SendHooks = {},
 ): Promise<{ onboardingId: string; sent: boolean }> {
-  const { auth } = await createInvitedOnboarding(actor, prepared, meta);
+  const { auth } = await createInvitedOnboarding(actor, prepared, meta, hooks);
   return { onboardingId: String(auth._id), sent: true };
 }
 
@@ -736,9 +738,19 @@ export async function sendOnboardingReminder(
   actor: AdminActor,
   prepared: PreparedReminder,
   meta: SendMeta = {},
+  hooks: SendHooks = {},
 ): Promise<{ id: string; sent: boolean; lastReminderAt: Date | null; reminderCount: number }> {
   assertPermission(actor, Permission.ManageOnboardings);
   const auth = await loadRemindable(prepared.onboardingId);
+
+  if (hooks.beforeIrreversible) {
+    try {
+      buildReminderEmail(auth, ONBOARDING_LINK_PLACEHOLDER);
+    } catch (err) {
+      throw new ServiceError(502, (err as Error).message);
+    }
+    await hooks.beforeIrreversible();
+  }
 
   try {
     await sendReminderFor(auth, new Date(), viaContext(meta));
@@ -774,7 +786,8 @@ export async function executeReminder(
   actor: AdminActor,
   prepared: PreparedReminder,
   meta: SendMeta = {},
-): Promise<{ sent: boolean }> {
-  const result = await sendOnboardingReminder(actor, prepared, meta);
-  return { sent: result.sent };
+  hooks: SendHooks = {},
+): Promise<{ onboardingId: string; sent: boolean; remindersSent: number }> {
+  const result = await sendOnboardingReminder(actor, prepared, meta, hooks);
+  return { onboardingId: result.id, sent: result.sent, remindersSent: result.reminderCount };
 }

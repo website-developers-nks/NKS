@@ -89,7 +89,7 @@ export async function markNotificationsRead(
   }
 
   const valid = input.ids.filter((id) => Types.ObjectId.isValid(id));
-  const update = await Notification.updateMany({ _id: { $in: valid } }, { read: true });
+  const update = await Notification.updateMany({ _id: { $in: valid }, read: false }, { read: true });
   const unread = await Notification.countDocuments({ read: false });
   return { count: update.modifiedCount, unread };
 }

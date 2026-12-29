@@ -29,6 +29,15 @@ export const userRef = {
   email: z.string().trim().min(3).max(254).optional().describe('The user\'s email address. Give this or userId.'),
 };
 
+export const DATE_FILTER = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2}))?$/;
+
+export const dateFilter = (description: string) =>
+  z
+    .string()
+    .regex(DATE_FILTER, 'Use a date like 2026-12-29 or a date-time with an offset like 2026-12-29T09:30:00+05:30.')
+    .optional()
+    .describe(description);
+
 export const dateIST = z.object({
   iso: z.string().describe('ISO 8601 date-time in UTC.'),
   ist: z.string().describe('The same moment written for India Standard Time, e.g. "2 Jan 2027, 9:30 AM IST".'),

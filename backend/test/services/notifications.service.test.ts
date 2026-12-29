@@ -43,7 +43,7 @@ test('markNotificationsRead only touches the given ids and markAll marks the res
   assert.equal(result.count, 2);
   assert.equal(result.unread, 2);
 
-  const states = await Notification.find({}, { read: 1 }).sort({ createdAt: 1 }).lean();
+  const states = await Notification.find({}, { read: 1 }).sort({ createdAt: 1, _id: 1 }).lean();
   assert.deepEqual(states.map((n) => n.read), [true, false, true, false]);
 
   await assert.rejects(

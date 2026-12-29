@@ -1,4 +1,5 @@
 import test, { before, after, beforeEach } from 'node:test';
+import '../helpers/r2-env';
 import assert from 'node:assert/strict';
 import { AddressInfo } from 'node:net';
 import { Server } from 'node:http';

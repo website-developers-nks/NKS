@@ -283,6 +283,12 @@ test('invite preview shows the placeholder link, creates nothing and carries no 
   );
 });
 
+test('an empty extraContent does not drop the markdown', async () => {
+  const prepared = await onboarding.prepareOnboardingInvite(manager(), { ...inviteInput(String(bob._id)), extraContent: '' });
+  assert.ok(prepared.rendered.html.includes('<strong>your laptop</strong>'));
+  assert.equal(prepared.invite.extraContentMarkdown, 'Bring **your laptop**');
+});
+
 test('executing an invite creates exactly one onboarding and one email and audits via the AI', async () => {
   const prepared = await onboarding.prepareOnboardingInvite(aiManager(), inviteInput(String(cat._id)));
   const beforeAuths = await OnboardingAuth.countDocuments({ user: cat._id });

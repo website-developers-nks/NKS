@@ -15,14 +15,30 @@ function headerValue(raw: string, name: string): string | undefined {
   return match ? match[1].trim() : undefined;
 }
 
-export async function startTestSmtp(): Promise<{ port: number; mails: CapturedMail[]; stop(): Promise<void> }> {
+export interface TestSmtpOptions {
+  rejectRecipients?: string[];
+}
+
+export async function startTestSmtp(
+  options: TestSmtpOptions = {},
+): Promise<{ port: number; mails: CapturedMail[]; stop(): Promise<void> }> {
   const mails: CapturedMail[] = [];
+  const rejected = new Set((options.rejectRecipients ?? []).map((address) => address.toLowerCase()));
   const server = new SMTPServer({
     authOptional: true,
     allowInsecureAuth: true,
     disabledCommands: ['STARTTLS'],
     onAuth(auth, _session, callback) {
       callback(null, { user: auth.username ?? 'test' });
+    },
+    onRcptTo(address, _session, callback) {
+      if (rejected.has(address.address.toLowerCase())) {
+        const err = new Error('550 Mailbox unavailable') as Error & { responseCode: number };
+        err.responseCode = 550;
+        callback(err);
+        return;
+      }
+      callback();
     },
     onData(stream, session, callback) {
       const chunks: Buffer[] = [];
