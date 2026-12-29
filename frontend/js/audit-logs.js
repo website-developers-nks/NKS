@@ -99,6 +99,7 @@
     var categoryEl = document.getElementById('al-category');
     var actionEl = document.getElementById('al-action');
     var outcomeEl = document.getElementById('al-outcome');
+    var viaAiEl = document.getElementById('al-via-ai');
     var fromEl = document.getElementById('al-from');
     var toEl = document.getElementById('al-to');
     var paginationEl = document.getElementById('al-pagination');
@@ -179,6 +180,7 @@
       if (categoryEl.value) params.push('category=' + encodeURIComponent(categoryEl.value));
       if (actionEl.value) params.push('action=' + encodeURIComponent(actionEl.value));
       if (outcomeEl.value) params.push('outcome=' + encodeURIComponent(outcomeEl.value));
+      if (viaAiEl && viaAiEl.checked) params.push('viaAi=true');
       if (searchEl.value.trim()) params.push('q=' + encodeURIComponent(searchEl.value.trim()));
       if (fromEl.value) params.push('from=' + encodeURIComponent(fromEl.value));
       if (toEl.value) {
@@ -246,7 +248,7 @@
       if (searchTimer) clearTimeout(searchTimer);
       searchTimer = setTimeout(reload, 300);
     });
-    [categoryEl, actionEl, outcomeEl, fromEl, toEl].forEach(function (el) {
+    [categoryEl, actionEl, outcomeEl, viaAiEl, fromEl, toEl].forEach(function (el) {
       el.addEventListener('change', reload);
     });
     prevBtn.addEventListener('click', function () {

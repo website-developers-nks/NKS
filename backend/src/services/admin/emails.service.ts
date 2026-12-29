@@ -1393,6 +1393,7 @@ export async function listEmailsForGroup(actor: AdminActor, groupId: string) {
     isReply: !!row.isReply,
     missingThread: row.missingThread ?? 0,
     attachmentCount: row.attachmentCount ?? 0,
+    ...(row.createdVia === 'ai' ? { createdVia: 'ai' as const, mcpClientName: row.mcpClientName ?? null } : {}),
   }));
 }
 

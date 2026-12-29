@@ -98,6 +98,7 @@ import {
   markNotificationsRead,
 } from '../services/admin/notifications.service';
 import { checkAdminPassword, loginLimiter, passwordMatches, sendLoginOtp, verifyLoginOtp } from '../services/admin/login.service';
+import { listAllGrants, listMyGrants, revokeGrant } from '../services/admin/ai-grants.service';
 
 const router = Router();
 
@@ -1374,8 +1375,8 @@ router.get(
     try {
       const actor = await actorFromRequest(req);
       const { id, emailId } = req.params as { id: string; emailId: string };
-      const { createdVia: _createdVia, mcpClientName: _mcpClientName, ...detail } = await getEmailForUser(actor, id, emailId);
-      sendServiceResult(res, 200, detail);
+      const { createdVia, mcpClientName, ...detail } = await getEmailForUser(actor, id, emailId);
+      sendServiceResult(res, 200, createdVia === 'ai' ? { ...detail, createdVia, mcpClientName: mcpClientName ?? null } : detail);
     } catch (err) {
       handleServiceError(res, err, 'admin/users/:id/emails/:emailId', 'Failed to fetch the email.');
     }
@@ -2101,11 +2102,56 @@ router.get(
         q: q.q,
         from: q.from,
         to: q.to,
+        viaAi: q.viaAi === 'true' ? true : undefined,
       });
       res.json(result);
     } catch (err) {
       console.error('[admin/audit-logs]', err);
       res.status(500).json({ error: 'Could not load audit logs.' });
+    }
+  },
+);
+
+router.get(
+  '/ai-grants',
+  requireAdminAuth,
+  requirePermission(Permission.UseAiConnector),
+  async (req: Request, res: Response) => {
+    try {
+      const actor = await actorFromRequest(req);
+      sendServiceResult(res, 200, { grants: await listMyGrants(actor) });
+    } catch (err) {
+      handleServiceError(res, err, 'admin/ai-grants', 'Could not load your connected AI apps.');
+    }
+  },
+);
+
+router.get(
+  '/ai-grants/all',
+  requireAdminAuth,
+  requirePermission(Permission.ManagePermissions),
+  async (req: Request, res: Response) => {
+    try {
+      const actor = await actorFromRequest(req);
+      sendServiceResult(res, 200, { grants: await listAllGrants(actor) });
+    } catch (err) {
+      handleServiceError(res, err, 'admin/ai-grants/all', 'Could not load the connected AI apps.');
+    }
+  },
+);
+
+router.delete(
+  '/ai-grants/:id',
+  requireAdminAuth,
+  requirePermission(Permission.UseAiConnector, Permission.ManagePermissions),
+  async (req: Request, res: Response) => {
+    try {
+      const actor = await actorFromRequest(req);
+      const { id } = req.params as { id: string };
+      const result = await revokeGrant(actor, { grantId: id });
+      sendServiceResult(res, 200, { id: result.id, revoked: true });
+    } catch (err) {
+      handleServiceError(res, err, 'admin/ai-grants/:id', 'Could not disconnect the AI app.');
     }
   },
 );

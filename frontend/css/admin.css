@@ -3172,3 +3172,114 @@ a.form-submit {
     margin-bottom: 8px;
   }
 }
+
+.ai-apps-card {
+  margin-top: 32px;
+  padding-top: 24px;
+  border-top: 1px solid var(--border);
+  text-align: left;
+}
+
+.ai-apps-card h3 {
+  margin-bottom: 8px;
+}
+
+.ai-apps-card h3:focus {
+  outline: none;
+}
+
+.ai-apps-card h3:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.ai-connector {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 16px 0 20px;
+}
+
+.ai-connector label {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.ai-connector-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.ai-connector-row input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  padding: 8px 0;
+  font-family: 'Inter', 'Inter Fallback', sans-serif;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.ai-connector-row input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.ai-apps-table-wrap {
+  overflow-x: auto;
+}
+
+.ai-apps-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.ai-apps-table th,
+.ai-apps-table td {
+  padding: 10px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.ai-apps-table thead th {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.ai-apps-table tbody th {
+  font-weight: 500;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.ai-apps-table td:last-child {
+  text-align: right;
+}
+
+.toolbar-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  font-size: 14px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.toolbar-check input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}

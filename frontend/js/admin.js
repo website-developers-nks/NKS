@@ -147,6 +147,9 @@
         if (allowed) visibleCards += 1;
       });
 
+      var aiCardsShown = showAiApps();
+      visibleCards += aiCardsShown;
+
       var emptyNote = document.getElementById('admin-no-actions-note');
       if (emptyNote) emptyNote.hidden = visibleCards > 0;
 
@@ -2996,6 +2999,250 @@
             changePasswordSubmitBtn.disabled = false;
             changePasswordSubmitBtn.textContent = originalText;
           });
+      });
+    }
+
+    var aiAppsCard = document.getElementById('admin-ai-apps-card');
+    var aiAppsTable = document.getElementById('ai-apps-table');
+    var aiAppsBody = document.getElementById('ai-apps-body');
+    var aiAppsMessage = document.getElementById('ai-apps-message');
+    var aiAppsStatus = document.getElementById('ai-apps-status');
+    var aiAppsTitle = document.getElementById('ai-apps-title');
+    var allAiAppsCard = document.getElementById('admin-all-ai-apps-card');
+    var allAiAppsTable = document.getElementById('all-ai-apps-table');
+    var allAiAppsBody = document.getElementById('all-ai-apps-body');
+    var allAiAppsMessage = document.getElementById('all-ai-apps-message');
+    var allAiAppsStatus = document.getElementById('all-ai-apps-status');
+    var allAiAppsTitle = document.getElementById('all-ai-apps-title');
+    var connectorUrlInput = document.getElementById('ai-connector-url');
+    var connectorCopyBtn = document.getElementById('ai-connector-copy');
+
+    function aiAccessLabel(scopes) {
+      return Array.isArray(scopes) && scopes.indexOf('admin.write') !== -1 ? 'Read and actions' : 'Read only';
+    }
+
+    function aiDate(value, withTime) {
+      if (!value) return 'Never';
+      var date = new Date(value);
+      if (isNaN(date.getTime())) return 'Never';
+      return withTime ? date.toLocaleString() : date.toLocaleDateString();
+    }
+
+    function announceAi(el, message) {
+      if (!el) return;
+      el.textContent = '';
+      window.setTimeout(function () { el.textContent = message; }, 50);
+    }
+
+    function aiCell(row, text) {
+      var cell = document.createElement('td');
+      cell.textContent = text;
+      row.appendChild(cell);
+      return cell;
+    }
+
+    function setAiMessage(tableEl, messageEl, message) {
+      tableEl.hidden = !!message;
+      messageEl.hidden = !message;
+      messageEl.textContent = message || '';
+    }
+
+    function afterAiRowRemoved(bodyEl, tableEl, messageEl, titleEl, row, emptyText) {
+      var next = row.nextElementSibling || row.previousElementSibling;
+      row.parentNode.removeChild(row);
+      if (!bodyEl.children.length) setAiMessage(tableEl, messageEl, emptyText);
+      var nextBtn = next && next.querySelector('button');
+      if (nextBtn) nextBtn.focus();
+      else if (titleEl) titleEl.focus();
+    }
+
+    function disconnectAiApp(opts) {
+      showConfirm({
+        title: 'Disconnect ' + opts.clientName + '?',
+        message: opts.message,
+        confirmLabel: 'Disconnect',
+        danger: true
+      }).then(function (ok) {
+        if (!ok) { opts.button.focus(); return; }
+        opts.button.disabled = true;
+        opts.button.textContent = 'Disconnecting…';
+        fetch(API_BASE + '/ai-grants/' + encodeURIComponent(opts.id), {
+          method: 'DELETE',
+          credentials: 'include',
+          headers: { 'Accept': 'application/json' }
+        })
+          .then(parseJson)
+          .then(function (result) {
+            if (result.status === 200 && result.data && result.data.revoked) {
+              announceAi(opts.statusEl, opts.clientName + ' was disconnected.');
+              showToast(opts.clientName + ' was disconnected.', 'success');
+              opts.onRemoved();
+              return;
+            }
+            opts.button.disabled = false;
+            opts.button.textContent = 'Disconnect';
+            if (result.status === 404) {
+              announceAi(opts.statusEl, opts.clientName + ' was already disconnected.');
+              opts.onRemoved();
+              return;
+            }
+            if (handleApiFailure(result)) return;
+            var message = (result.data && result.data.error) || 'Could not disconnect the AI app.';
+            announceAi(opts.statusEl, message);
+            showToast(message, 'error');
+            opts.button.focus();
+          })
+          .catch(function (err) {
+            console.error('[admin] disconnect AI app failed:', err);
+            opts.button.disabled = false;
+            opts.button.textContent = 'Disconnect';
+            announceAi(opts.statusEl, 'Could not disconnect the AI app.');
+            showToast('Could not disconnect the AI app.', 'error');
+            opts.button.focus();
+          });
+      });
+    }
+
+    function disconnectButton(label) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'onboarding-row-btn is-danger';
+      btn.textContent = 'Disconnect';
+      btn.setAttribute('aria-label', label);
+      return btn;
+    }
+
+    function renderMyAiApp(grant) {
+      var row = document.createElement('tr');
+      var nameCell = document.createElement('th');
+      nameCell.scope = 'row';
+      nameCell.textContent = grant.clientName;
+      row.appendChild(nameCell);
+      aiCell(row, aiAccessLabel(grant.scopes));
+      aiCell(row, aiDate(grant.createdAt, false));
+      aiCell(row, aiDate(grant.lastUsedAt, true));
+      var actionCell = aiCell(row, '');
+      var btn = disconnectButton('Disconnect ' + grant.clientName);
+      btn.addEventListener('click', function () {
+        disconnectAiApp({
+          id: grant.id,
+          clientName: grant.clientName,
+          message: grant.clientName + ' will lose access to the dashboard straight away. You can connect it again later.',
+          button: btn,
+          statusEl: aiAppsStatus,
+          onRemoved: function () {
+            afterAiRowRemoved(aiAppsBody, aiAppsTable, aiAppsMessage, aiAppsTitle, row, 'No AI apps are connected to your account.');
+            if (can('manage_permissions')) loadAllAiApps();
+          }
+        });
+      });
+      actionCell.appendChild(btn);
+      return row;
+    }
+
+    function renderAnyAiApp(grant) {
+      var row = document.createElement('tr');
+      var who = grant.admin ? grant.admin.name + ' (' + grant.admin.email + ')' : 'Deleted admin';
+      var adminCell = document.createElement('th');
+      adminCell.scope = 'row';
+      adminCell.textContent = who;
+      row.appendChild(adminCell);
+      aiCell(row, grant.clientName);
+      aiCell(row, aiDate(grant.lastUsedAt, true));
+      var actionCell = aiCell(row, '');
+      var btn = disconnectButton('Disconnect ' + grant.clientName + ' for ' + who);
+      btn.addEventListener('click', function () {
+        disconnectAiApp({
+          id: grant.id,
+          clientName: grant.clientName,
+          message: grant.clientName + ' will lose access to ' + who + "'s account straight away.",
+          button: btn,
+          statusEl: allAiAppsStatus,
+          onRemoved: function () {
+            afterAiRowRemoved(allAiAppsBody, allAiAppsTable, allAiAppsMessage, allAiAppsTitle, row, 'No admin has an AI app connected.');
+            if (can('use_ai_connector')) loadMyAiApps();
+          }
+        });
+      });
+      actionCell.appendChild(btn);
+      return row;
+    }
+
+    function loadAiList(path, bodyEl, tableEl, messageEl, render, emptyText) {
+      setAiMessage(tableEl, messageEl, 'Loading…');
+      fetch(API_BASE + path, {
+        method: 'GET',
+        credentials: 'include',
+        headers: { 'Accept': 'application/json' }
+      })
+        .then(parseJson)
+        .then(function (result) {
+          if (handleApiFailure(result)) {
+            setAiMessage(tableEl, messageEl, 'Could not load the connected AI apps.');
+            return;
+          }
+          if (result.status !== 200 || !result.data || !Array.isArray(result.data.grants)) {
+            setAiMessage(tableEl, messageEl, (result.data && result.data.error) || 'Could not load the connected AI apps.');
+            return;
+          }
+          bodyEl.innerHTML = '';
+          result.data.grants.forEach(function (grant) { bodyEl.appendChild(render(grant)); });
+          setAiMessage(tableEl, messageEl, result.data.grants.length ? '' : emptyText);
+        })
+        .catch(function (err) {
+          console.error('[admin] load AI apps failed:', err);
+          setAiMessage(tableEl, messageEl, 'Could not load the connected AI apps.');
+        });
+    }
+
+    function loadMyAiApps() {
+      loadAiList('/ai-grants', aiAppsBody, aiAppsTable, aiAppsMessage, renderMyAiApp, 'No AI apps are connected to your account.');
+    }
+
+    function loadAllAiApps() {
+      loadAiList('/ai-grants/all', allAiAppsBody, allAiAppsTable, allAiAppsMessage, renderAnyAiApp, 'No admin has an AI app connected.');
+    }
+
+    function showAiApps() {
+      var shown = 0;
+      var mine = can('use_ai_connector');
+      var everyone = can('manage_permissions');
+      if (aiAppsCard) {
+        aiAppsCard.hidden = !mine;
+        if (mine) {
+          shown += 1;
+          connectorUrlInput.value = window.location.origin + '/api/mcp';
+          loadMyAiApps();
+        }
+      }
+      if (allAiAppsCard) {
+        allAiAppsCard.hidden = !everyone;
+        if (everyone) loadAllAiApps();
+      }
+      return shown;
+    }
+
+    if (connectorCopyBtn) {
+      connectorCopyBtn.addEventListener('click', function () {
+        var value = connectorUrlInput.value;
+        function copied() {
+          connectorCopyBtn.textContent = 'Copied';
+          announceAi(aiAppsStatus, 'Connector URL copied.');
+          window.setTimeout(function () { connectorCopyBtn.textContent = 'Copy'; }, 2000);
+        }
+        function fallback() {
+          connectorUrlInput.focus();
+          connectorUrlInput.select();
+          var ok = false;
+          try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+          if (ok) copied();
+          else announceAi(aiAppsStatus, 'Select the connector URL and copy it.');
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(value).then(copied, fallback);
+        } else {
+          fallback();
+        }
       });
     }
 

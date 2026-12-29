@@ -973,6 +973,7 @@
       }
       if (email.lastSentAt && state !== 'pending') parts.push('Sent ' + new Date(email.lastSentAt).toLocaleString());
       if (email.sentBy) parts.push('by ' + email.sentBy);
+      if (email.createdVia === 'ai') parts.push('Sent via AI' + (email.mcpClientName ? ' (' + email.mcpClientName + ')' : ''));
 
       var meta = document.createElement('div');
       meta.className = 'onboarding-row-meta';
