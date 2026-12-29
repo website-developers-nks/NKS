@@ -98,7 +98,7 @@ The AI cannot send onboarding invites. It prepares **drafts** instead:
 - Custom questions, Google Sheet/Drive sync and the session length can only be set in the dashboard.
 - Drafts don't count toward the 20 sends per hour.
 
-On the **Register Onboarding** page, admins see the drafts (person, company, prepared by "<admin>" or "<admin> via AI (<app>)", created time, attachments). They can open a draft in the normal form, edit it and send it, or tick several and press **Send selected**. Sending a draft uses exactly the same code as the form, so the email, attachments, Sheet/Drive sync, audit log and email log are identical. A draft is sent at most once; if the send fails it stays a draft and the error is shown next to it. Send selected handles up to 50 drafts and reports each one as sent, failed (with the reason, for example "Company is missing.") or not reached (left as a draft when time ran out; send them again).
+On the **Register Onboarding** page, admins see the drafts (person, company, prepared by "<admin>" or "<admin> via AI (<app>)", created time, attachments). They can open a draft in the normal form, edit it and send it, or tick several and press **Send selected**. Sending a draft uses exactly the same code as the form, so the email, attachments, Sheet/Drive sync, audit log and email log are identical. A draft is sent at most once. If the send fails before the onboarding is created (or the invite email fails and the onboarding is removed), it stays a draft and the error is shown next to it. If the invite already went out, the draft stays sent. A draft marked sent without an onboarding id (for example the server stopped mid-send) shows `needsAttention: true` with the message "Sending was interrupted; check the onboardings list before sending again", and is listed with the waiting drafts. Send selected handles up to 50 drafts and reports each one as sent, failed (with the reason, for example "Company is missing.") or not reached (left as a draft when time ran out; send them again).
 
 **A CSV of new joiners:** give the AI the CSV. It creates the users that don't exist yet and one draft per person, then you review the drafts on the Register Onboarding page and send the selected ones.
 
@@ -106,13 +106,15 @@ Dashboard API (all need **Manage Onboardings**, admin session cookie):
 
 | Route | Does |
 |---|---|
-| `GET /api/admin/onboarding-drafts?status=draft\|sent&cursor&limit` | List (default `draft`, newest first, 50 per page, max 100): `{ drafts, total, nextCursor? }` |
+| `GET /api/admin/onboarding-drafts?status=draft\|sent&cursor&limit` | List (newest first, 50 per page, max 100): `{ drafts, total, nextCursor? }`. Without `status` it returns waiting drafts plus sent drafts that need attention |
 | `GET /api/admin/onboarding-drafts/:id` | One draft |
 | `POST /api/admin/onboarding-drafts` | Create from the same body `/register-onboarding` takes; nothing is required except `userId` |
 | `PUT /api/admin/onboarding-drafts/:id` | Replace the draft with the body (fields left out are cleared) |
 | `DELETE /api/admin/onboarding-drafts/:id` | Delete a draft that was not sent: `{ id, deleted: true }` |
 | `POST /api/admin/onboarding-drafts/:id/send` | Send one: `{ id, status: "sent", onboardingId, person }` |
-| `POST /api/admin/onboarding-drafts/send` | `{ ids: [...] }` (1 to 50): `{ results: [{ id, status, person, onboardingId?, error? }], sent, failed, notReached }` |
+| `POST /api/admin/onboarding-drafts/send` | `{ ids: [...] }` (1 to 50): `{ results: [{ id, status, person, onboardingId?, error? }], sent, failed, notReached }`. An invite that went out but whose bookkeeping failed is reported as `sent` with an `error` |
+
+The extra message HTML is sanitized when the draft is saved, with the same rules used when an email is sent. Each draft view also carries `needsAttention` (boolean) and `attention` (message or null).
 
 Audit log actions: `onboarding.draft_created`, `onboarding.draft_updated`, `onboarding.draft_deleted`, `onboarding.draft_sent` (the send also writes the normal "Registered onboarding" entry).
 
@@ -131,7 +133,7 @@ Rules:
 - Uploads stop as soon as the AI connection is disconnected or expires.
 - The AI can attach only files uploaded through a link from the **same admin and the same connection** (`attachment_not_allowed` otherwise). Files you uploaded in the dashboard are never attachable by the AI. The send step checks this again.
 - Audit log: `ai.upload_link_created` and `ai.file_uploaded` (file name, size and link id; never the contents).
-- Endpoints (inside the MCP kill switch): `GET /api/mcp/upload/:token/info` returns `{ adminName, clientName, purpose, expiresAt, filesUploaded, maxFiles, maxBytes }`; `POST /api/mcp/upload/:token` takes one multipart `file` per request and returns `{ attachmentId, name, size }`. Errors: `404 link_not_found`, `410 link_expired`, `410 connection_ended`, `409 link_full`, `413 file_too_large`, `400 invalid_upload`, `429 rate_limited` (30 uploads per minute per IP, 20 per link).
+- Endpoints (inside the MCP kill switch). The page reads the token from the URL fragment (`#nksu_…`) and sends it only as `Authorization: Bearer nksu_…`; it never appears in a URL path or query, a log line, an error or an audit entry. `GET /api/mcp/upload/info` returns `{ adminName, clientName, purpose, expiresAt, filesUploaded, maxFiles, maxBytes, requestLimitBytes }`. `maxBytes` (10 MB) is the stored-file limit and `requestLimitBytes` (4,500,000) is the hosting request limit; the page shows the smaller of the two as the per-file limit. `POST /api/mcp/upload` takes one multipart `file` per request and returns `{ attachmentId, name, size }`. Errors: `404 link_not_found` (also for a missing or malformed header), `410 link_expired`, `410 connection_ended`, `409 link_full`, `413 file_too_large`, `400 invalid_upload`, `429 rate_limited` (30 uploads per minute per IP, 20 per link).
 
 ## Limits
 

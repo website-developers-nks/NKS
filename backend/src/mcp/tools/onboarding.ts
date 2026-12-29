@@ -263,6 +263,8 @@ const draftOutput = z.object({
   sentAt: dateIST.nullable(),
   sentOnboardingId: z.string().nullable(),
   missing: z.array(z.string()).describe('Fields still needed before an admin can send it.'),
+  needsAttention: z.boolean().describe('True when sending was interrupted: the draft is marked sent but has no onboarding id.'),
+  attention: z.string().nullable().describe('What to tell the user when needsAttention is true.'),
 });
 
 const draftMissingShape = {
@@ -301,6 +303,8 @@ function draftOut(view: DraftView, withContent: boolean) {
     sentAt: maybeDateIST(view.sentAt),
     sentOnboardingId: view.sentOnboardingId,
     missing: view.missing,
+    needsAttention: view.needsAttention,
+    attention: view.attention,
   };
   if (withContent) out.extraContent = view.extraContentMarkdown ?? null;
   return out;
@@ -452,13 +456,13 @@ export const listOnboardingDraftsTool = defineTool({
   title: 'List onboarding drafts',
   description: [
     'List onboarding drafts newest first: person, company, office, who prepared it (an admin, or an admin via AI), attachment count and what is still missing.',
-    'status draft (default) shows drafts waiting for an admin to send them; status sent shows drafts already sent, with the onboarding id.',
+    'Without status it shows drafts waiting for an admin to send them, plus sent drafts whose sending was interrupted (needsAttention); status draft shows only waiting drafts; status sent shows drafts already sent, with the onboarding id.',
     AI_CANNOT_SEND,
   ].join(' '),
   scope: 'admin.read',
   anyOf: DRAFT_READ,
   input: {
-    status: draftStatusEnum.optional().describe('draft (waiting, default) or sent.'),
+    status: draftStatusEnum.optional().describe('Leave out for waiting drafts plus interrupted sends; draft for waiting only; sent for sent drafts.'),
     limit,
     cursor,
   },
@@ -473,7 +477,7 @@ export const listOnboardingDraftsTool = defineTool({
     const result = await onboardingToolDeps.listDrafts(ctx.actor, input);
     const lines = result.drafts.map(
       (view) =>
-        `- ${personText(view.person)}: ${view.company ?? 'no company yet'}, prepared by ${preparedBy(view)}, ${view.attachments.length} attachment(s)${view.missing.length ? `, missing ${view.missing.join(', ')}` : ''}${view.status === 'sent' ? `, sent ${view.sentAt ? toDateIST(view.sentAt).ist : ''}` : ''} (id ${view.id})`,
+        `- ${personText(view.person)}: ${view.company ?? 'no company yet'}, prepared by ${preparedBy(view)}, ${view.attachments.length} attachment(s)${view.missing.length ? `, missing ${view.missing.join(', ')}` : ''}${view.status === 'sent' ? `, sent ${view.sentAt ? toDateIST(view.sentAt).ist : ''}` : ''}${view.needsAttention ? `. ${view.attention}` : ''} (id ${view.id})`,
     );
     const summary = result.drafts.length
       ? `Found ${result.total} ${input.status === 'sent' ? 'sent ' : ''}draft(s); showing ${result.drafts.length}:\n${lines.join('\n')}${moreHint(result.nextCursor)}`

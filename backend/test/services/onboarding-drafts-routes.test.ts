@@ -116,8 +116,8 @@ test('save, list, open, update, send and delete drafts through the dashboard API
   assert.equal(created.status, 201);
   const draft = await json(created);
   assert.deepEqual(Object.keys(draft).sort(), [
-    'attachments', 'bcc', 'cc', 'company', 'createdAt', 'createdBy', 'createdVia', 'department', 'driveId', 'employmentType',
-    'expirationDate', 'extraContent', 'extraContentMarkdown', 'extraFields', 'id', 'location', 'mcpClientName', 'missing',
+    'attachments', 'attention', 'bcc', 'cc', 'company', 'createdAt', 'createdBy', 'createdVia', 'department', 'driveId', 'employmentType',
+    'expirationDate', 'extraContent', 'extraContentMarkdown', 'extraFields', 'id', 'location', 'mcpClientName', 'missing', 'needsAttention',
     'person', 'sentAt', 'sentBy', 'sentOnboardingId', 'sheetId', 'status', 'title', 'ttl', 'updatedAt', 'updatedBy',
   ]);
   assert.equal(draft.createdVia, 'dashboard');

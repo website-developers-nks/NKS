@@ -329,3 +329,89 @@ test('AI attachments must come from an upload link of the same admin and connect
     isServiceError(400, 'attachment_not_allowed'),
   );
 });
+
+test('a failing step after the invite email does not fail the send or reopen the draft', async () => {
+  const draft = await drafts.createDraft(manager(), complete(bob));
+  const findById = OnboardingAuth.findById;
+  const sentBefore = mails.length;
+  (OnboardingAuth as unknown as { findById: unknown }).findById = () => {
+    throw new Error('slack lookup exploded');
+  };
+  let result;
+  try {
+    result = await drafts.sendDraft(manager(), draft.id);
+  } finally {
+    (OnboardingAuth as unknown as { findById: unknown }).findById = findById;
+  }
+  assert.equal(result.status, 'sent');
+  await waitForMails(sentBefore + 1);
+  assert.ok(mails.length > sentBefore);
+  const stored = await OnboardingDraft.findById(draft.id).lean();
+  assert.equal(stored?.status, 'sent');
+  assert.equal(String(stored?.sentOnboardingId), result.onboardingId);
+  assert.ok(await OnboardingAuth.exists({ _id: result.onboardingId }));
+});
+
+test('an invite whose onboarding could not be rolled back stays sent and needs attention', async () => {
+  const draft = await drafts.createDraft(manager(), complete(rex));
+  const deleteOne = OnboardingAuth.deleteOne;
+  (OnboardingAuth as unknown as { deleteOne: unknown }).deleteOne = () => Promise.reject(new Error('db down'));
+  try {
+    await assert.rejects(() => drafts.sendDraft(manager(), draft.id), isServiceError(502));
+  } finally {
+    (OnboardingAuth as unknown as { deleteOne: unknown }).deleteOne = deleteOne;
+  }
+  const stored = await OnboardingDraft.findById(draft.id).lean();
+  assert.equal(stored?.status, 'sent');
+  assert.equal(stored?.sentOnboardingId, undefined);
+
+  const fresh = await drafts.getDraft(manager(), draft.id);
+  assert.equal(fresh.needsAttention, false);
+  await OnboardingDraft.updateOne({ _id: draft.id }, { $set: { sentAt: new Date(Date.now() - 3 * 60_000) } });
+  const stale = await drafts.getDraft(manager(), draft.id);
+  assert.equal(stale.needsAttention, true);
+  assert.equal(stale.attention, 'Sending was interrupted; check the onboardings list before sending again.');
+
+  const byDefault = await drafts.listDrafts(manager(), {});
+  assert.ok(byDefault.drafts.some((entry) => entry.id === draft.id && entry.needsAttention));
+  const waitingOnly = await drafts.listDrafts(manager(), { status: 'draft' });
+  assert.ok(!waitingOnly.drafts.some((entry) => entry.id === draft.id));
+  await assert.rejects(() => drafts.sendDraft(manager(), draft.id), isServiceError(409, 'draft_sent'));
+  await OnboardingAuth.deleteMany({ user: rex._id });
+});
+
+test('send selected reports an invite that went out as sent even when saving its onboarding id fails', async () => {
+  const draft = await drafts.createDraft(manager(), complete(cat));
+  const updateOne = OnboardingDraft.updateOne;
+  (OnboardingDraft as unknown as { updateOne: unknown }).updateOne = function (this: unknown, filter: unknown, update: { $set?: Record<string, unknown> }, ...rest: unknown[]) {
+    if (update?.$set && 'sentOnboardingId' in update.$set) return Promise.reject(new Error('write failed'));
+    return (updateOne as (...args: unknown[]) => unknown).call(OnboardingDraft, filter, update, ...rest);
+  };
+  let result;
+  try {
+    result = await drafts.sendDrafts(manager(), [draft.id]);
+  } finally {
+    (OnboardingDraft as unknown as { updateOne: unknown }).updateOne = updateOne;
+  }
+  assert.equal(result.sent, 1);
+  assert.equal(result.failed, 0);
+  assert.equal(result.results[0].status, 'sent');
+  assert.ok(result.results[0].onboardingId);
+  assert.equal(result.results[0].person?.email, 'cat@x.com');
+  const stored = await OnboardingDraft.findById(draft.id).lean();
+  assert.equal(stored?.status, 'sent');
+  assert.equal(stored?.sentOnboardingId, undefined);
+});
+
+test('the extra message HTML is sanitized when a draft is saved', async () => {
+  const dirty = '<p onclick="steal()">Welcome <strong>aboard</strong></p><script>alert(1)</script><img src="x" onerror="steal()">';
+  const created = await drafts.createDraft(manager(), complete(ada, { extraContent: dirty }));
+  assert.ok(created.extraContent?.includes('Welcome <strong>aboard</strong>'));
+  assert.ok(!/script|onclick|onerror/i.test(created.extraContent ?? ''));
+  const updated = await drafts.updateDraft(manager(), created.id, complete(ada, { extraContent: '<a href="javascript:alert(1)">x</a><p>ok</p>' }), 'replace');
+  assert.ok(!/javascript:/i.test(updated.extraContent ?? ''));
+  assert.ok(updated.extraContent?.includes('<p>ok</p>'));
+  const stored = await OnboardingDraft.findById(created.id).lean();
+  assert.equal(stored?.extraContent, updated.extraContent);
+  await OnboardingDraft.deleteOne({ _id: created.id });
+});

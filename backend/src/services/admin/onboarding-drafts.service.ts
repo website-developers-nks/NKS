@@ -1,4 +1,5 @@
 import { Types } from 'mongoose';
+import sanitizeHtml from 'sanitize-html';
 import { User, IUser } from '../../db/models/user.model';
 import { Company, Department, EmploymentType, OfficeLocation } from '../../db/models/onboarding-auth.model';
 import { OnboardingDraft, IOnboardingDraft } from '../../db/models/onboarding-draft.model';
@@ -8,11 +9,12 @@ import { DriveConfig } from '../../db/models/drive-config.model';
 import { Permission } from '../../db/models/permission-group.model';
 import { AuditAction } from '../../db/models/audit-log.model';
 import { ExtraFieldDef, normalizeExtraFields } from '../../lib/extra-fields';
+import { EMAIL_SANITIZE_OPTIONS } from '../../lib/email-markdown';
 import { MAX_ADMIN_ATTACHMENTS_PER_EMAIL, findOwnedAttachmentIds } from '../admin-attachment.service';
 import { adminActor, recordAudit } from '../audit-log.service';
 import { AdminActor, ServiceError, assertPermission } from './actor';
 import { aiAttachmentFiles, uniqueIds } from './ai-attachments.service';
-import { executeOnboardingInvite, prepareOnboardingInviteWithAttachments } from './onboarding.service';
+import { InviteNotSentError, executeOnboardingInvite, prepareOnboardingInviteWithAttachments } from './onboarding.service';
 import { afterCursorFilter, decodeCursor, encodeCursor } from './pagination';
 
 export const MAX_DRAFT_BATCH = 50;
@@ -23,6 +25,8 @@ const MAX_LIST_LIMIT = 100;
 const MAX_TITLE = 200;
 const MAX_CONTENT = 50_000;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const SEND_INTERRUPTED_AFTER_MS = 2 * 60_000;
+export const SEND_INTERRUPTED_MESSAGE = 'Sending was interrupted; check the onboardings list before sending again.';
 
 const MANAGE = [Permission.ManageOnboardings];
 const READ = [Permission.ManageOnboardings, Permission.ViewOnboardingList];
@@ -90,6 +94,8 @@ export interface DraftView {
   sentAt: Date | null;
   sentBy: DraftPerson | null;
   missing: string[];
+  needsAttention: boolean;
+  attention: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -232,6 +238,12 @@ function extraFieldsOf(value: unknown): ExtraFieldDef[] | undefined {
   }
 }
 
+function safeHtml(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const clean = sanitizeHtml(value, EMAIL_SANITIZE_OPTIONS);
+  return clean.trim() ? clean : undefined;
+}
+
 type DraftFields = Partial<
   Pick<
     IOnboardingDraft,
@@ -271,7 +283,7 @@ async function fieldsFrom(actor: AdminActor, input: DraftInput, mode: DraftUpdat
   if (want('expirationDate')) apply('expirationDate', dateOrUndefined(input.expirationDate));
   if (want('ttl')) apply('ttl', ttlOrUndefined(input.ttl));
   if (want('title')) apply('title', textOrUndefined(input.title, MAX_TITLE, 'title')?.trim());
-  if (want('extraContent')) apply('extraContent', textOrUndefined(input.extraContent, MAX_CONTENT, 'extraContent'));
+  if (want('extraContent')) apply('extraContent', safeHtml(textOrUndefined(input.extraContent, MAX_CONTENT, 'extraContent')));
   if (want('extraContentMarkdown')) apply('extraContentMarkdown', textOrUndefined(input.extraContentMarkdown, MAX_CONTENT, 'extraContentMarkdown'));
   if (want('cc')) set.cc = addressList(input.cc, 'CC');
   if (want('bcc')) set.bcc = addressList(input.bcc, 'BCC');
@@ -291,6 +303,11 @@ export function draftMissing(draft: Pick<IOnboardingDraft, 'company' | 'location
   if (!draft.expirationDate) missing.push('Link expiry date');
   else if (new Date(draft.expirationDate).getTime() <= now) missing.push('Link expiry date (the saved date has passed)');
   return missing;
+}
+
+function sendInterrupted(doc: Pick<IOnboardingDraft, 'status' | 'sentOnboardingId' | 'sentAt'>, now = Date.now()): boolean {
+  if (doc.status !== 'sent' || doc.sentOnboardingId) return false;
+  return !doc.sentAt || new Date(doc.sentAt).getTime() <= now - SEND_INTERRUPTED_AFTER_MS;
 }
 
 function missingMessage(missing: string[]): string {
@@ -355,6 +372,8 @@ async function viewsOf(docs: IOnboardingDraft[]): Promise<DraftView[]> {
     sentAt: doc.sentAt ?? null,
     sentBy: personOf(doc.sentBy),
     missing: doc.status === 'draft' ? draftMissing(doc) : [],
+    needsAttention: sendInterrupted(doc),
+    attention: sendInterrupted(doc) ? SEND_INTERRUPTED_MESSAGE : null,
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
   }));
@@ -454,11 +473,20 @@ export async function listDrafts(
   input: ListDraftsInput,
 ): Promise<{ drafts: DraftView[]; total: number; nextCursor?: string }> {
   assertPermission(actor, ...READ);
-  const requested = input.status === undefined || input.status === '' ? 'draft' : input.status;
+  const defaulted = input.status === undefined || input.status === '';
+  const requested = defaulted ? 'draft' : input.status;
   if (requested !== 'draft' && requested !== 'sent') throw new ServiceError(400, 'status must be draft or sent.', 'invalid_filter');
   const rawLimit = input.limit === undefined || input.limit === '' ? DEFAULT_LIST_LIMIT : Math.trunc(Number(input.limit) || 0);
   const limit = Math.min(Math.max(rawLimit, 1), MAX_LIST_LIMIT);
-  const filter: Record<string, unknown> = { status: requested as DraftStatus };
+  const interruptedBefore = new Date(Date.now() - SEND_INTERRUPTED_AFTER_MS);
+  const filter: Record<string, unknown> = defaulted
+    ? {
+        $or: [
+          { status: 'draft' },
+          { status: 'sent', sentOnboardingId: { $exists: false }, $or: [{ sentAt: { $exists: false } }, { sentAt: { $lte: interruptedBefore } }] },
+        ],
+      }
+    : { status: requested as DraftStatus };
   const pageFilter = input.cursor ? { $and: [filter, afterCursorFilter(decodeCursor(input.cursor))] } : filter;
   const [total, docs] = await Promise.all([
     OnboardingDraft.countDocuments(filter),
@@ -514,6 +542,7 @@ export async function sendDraft(actor: AdminActor, id: string): Promise<{ id: st
   );
 
   let claimed = false;
+  let createdOnboardingId: string | undefined;
   let onboardingId: string;
   try {
     const sent = await executeOnboardingInvite(actor, prepared, {}, {
@@ -526,22 +555,60 @@ export async function sendDraft(actor: AdminActor, id: string): Promise<{ id: st
         if (!won) throw draftSent();
         claimed = true;
       },
+      onCreated: (createdId) => {
+        createdOnboardingId = createdId;
+      },
     });
     onboardingId = sent.onboardingId;
   } catch (err) {
-    if (claimed) {
+    if (!claimed) throw err;
+    const notSent = err instanceof InviteNotSentError;
+    if (!createdOnboardingId || (notSent && err.rolledBack)) {
       await OnboardingDraft.updateOne(
         { _id: draft._id, status: 'sent', sentOnboardingId: { $exists: false } },
         { $set: { status: 'draft' }, $unset: { sentAt: 1, sentBy: 1 } },
       ).catch((revertErr) => console.error('[onboarding-drafts] could not reopen draft after a failed send', revertErr));
+      throw err;
     }
-    throw err;
+    if (notSent) {
+      console.error('[onboarding-drafts] invite not sent and its onboarding could not be removed; draft left as sent', err);
+      throw err;
+    }
+    console.error('[onboarding-drafts] a step after the invite email failed; draft left as sent', err);
+    await recordSent(draft._id as Types.ObjectId, createdOnboardingId);
+    throw new DraftInviteSentError(createdOnboardingId);
   }
 
-  await OnboardingDraft.updateOne({ _id: draft._id }, { $set: { sentOnboardingId: new Types.ObjectId(onboardingId) } });
-  const view = await loadView(draft._id as Types.ObjectId);
-  await audit(actor, AuditAction.OnboardingDraftSent, view, { onboardingId });
-  return { id: view.id, status: 'sent', onboardingId, person: view.person };
+  const recorded = await recordSent(draft._id as Types.ObjectId, onboardingId);
+  let person: DraftPerson | null = null;
+  try {
+    const view = await loadView(draft._id as Types.ObjectId);
+    person = view.person;
+    if (recorded) await audit(actor, AuditAction.OnboardingDraftSent, view, { onboardingId });
+  } catch (err) {
+    console.error('[onboarding-drafts] invite sent but the draft could not be reloaded', err);
+  }
+  return { id: String(draft._id), status: 'sent', onboardingId, person };
+}
+
+export class DraftInviteSentError extends ServiceError {
+  readonly onboardingId: string;
+
+  constructor(onboardingId: string) {
+    super(500, `The invite was sent (onboarding ${onboardingId}), but a later step failed. Check the onboardings list before sending again.`, 'sent_with_errors', { onboardingId });
+    this.name = 'DraftInviteSentError';
+    this.onboardingId = onboardingId;
+  }
+}
+
+async function recordSent(draftId: Types.ObjectId, onboardingId: string): Promise<boolean> {
+  try {
+    await OnboardingDraft.updateOne({ _id: draftId }, { $set: { sentOnboardingId: new Types.ObjectId(onboardingId) } });
+    return true;
+  } catch (err) {
+    console.error('[onboarding-drafts] invite sent but the onboarding id could not be saved on the draft', err);
+    return false;
+  }
 }
 
 async function personOfDraft(id: string): Promise<DraftPerson | null> {
@@ -566,8 +633,12 @@ export async function sendDrafts(actor: AdminActor, ids: unknown, options: Draft
     }
     try {
       const sent = await sendDraft(actor, id);
-      results.push({ id, status: 'sent', person: sent.person, onboardingId: sent.onboardingId });
+      results.push({ id, status: 'sent', person: sent.person ?? (await personOfDraft(id).catch(() => null)), onboardingId: sent.onboardingId });
     } catch (err) {
+      if (err instanceof DraftInviteSentError) {
+        results.push({ id, status: 'sent', person: await personOfDraft(id).catch(() => null), onboardingId: err.onboardingId, error: err.message });
+        continue;
+      }
       const message = err instanceof ServiceError ? err.message : 'The invite could not be sent.';
       if (!(err instanceof ServiceError)) console.error('[onboarding-drafts] send failed', err);
       results.push({ id, status: 'failed', person: await personOfDraft(id), error: message });

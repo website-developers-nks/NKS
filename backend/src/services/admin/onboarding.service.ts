@@ -560,6 +560,7 @@ export function prepareOnboardingInviteWithAttachments(
 
 export interface SendHooks {
   beforeIrreversible?: () => Promise<void>;
+  onCreated?: (onboardingId: string) => void;
   attachmentsPreverified?: boolean;
 }
 
@@ -637,6 +638,7 @@ export async function createInvitedOnboarding(
     title: invite.title || undefined,
     attachmentIds: attachmentIds?.length ? attachmentIds : undefined,
   });
+  hooks.onCreated?.(String(auth._id));
 
   const invitee = `${user.firstName} ${user.lastName}`.trim();
   const inviteSubject = inviteSubjectFor(user, auth.company, invite.title);
@@ -669,7 +671,9 @@ export async function createInvitedOnboarding(
     throw new InviteNotSentError(rolledBack);
   }
 
-  await notifyOnboardingRegistered(auth._id as Types.ObjectId);
+  await notifyOnboardingRegistered(auth._id as Types.ObjectId).catch((err) =>
+    console.error('[admin/register-onboarding] slack notification failed after the invite was sent', err),
+  );
 
   await recordAudit({
     action: AuditAction.OnboardingCreated,
