@@ -19,7 +19,11 @@ export async function startTestSmtp(): Promise<{ port: number; mails: CapturedMa
   const mails: CapturedMail[] = [];
   const server = new SMTPServer({
     authOptional: true,
+    allowInsecureAuth: true,
     disabledCommands: ['STARTTLS'],
+    onAuth(auth, _session, callback) {
+      callback(null, { user: auth.username ?? 'test' });
+    },
     onData(stream, session, callback) {
       const chunks: Buffer[] = [];
       stream.on('data', (chunk: Buffer) => chunks.push(chunk));

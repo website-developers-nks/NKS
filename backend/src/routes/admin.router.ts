@@ -23,9 +23,8 @@ import { Doc } from '../db/models/doc.model';
 import { AdminLoginOtp } from '../db/models/admin-login-otp.model';
 import { Permission, PermissionGroup, IPermissionGroup } from '../db/models/permission-group.model';
 import { MessageTemplate } from '../db/models/message-template.model';
-import { ScheduledEmail, ScheduledEmailStatus, CombinedAddressing } from '../db/models/scheduled-email.model';
+import { ScheduledEmail, ScheduledEmailStatus } from '../db/models/scheduled-email.model';
 import { UserGroup, IUserGroup } from '../db/models/user-group.model';
-import { EmailLog } from '../db/models/email-log.model';
 import { SheetConfig } from '../db/models/sheet-config.model';
 import { DriveConfig, IDriveConfig } from '../db/models/drive-config.model';
 import { requireAdminAuth, requirePermission } from '../middleware/admin-auth.middleware';
@@ -40,26 +39,6 @@ import { r2, R2_BUCKET } from '../lib/r2';
 import { buildOnboardingExportHtml } from '../services/onboarding-export.service';
 import { appendOnboardingToSheet } from '../services/onboarding-sheet.service';
 import { AdminAttachment } from '../db/models/admin-attachment.model';
-import {
-  createScheduledEmail,
-  createScheduledEmails,
-  deliverScheduledEmail,
-  deliverScheduledEmails,
-  notLockedFilter,
-  replyThread,
-} from '../services/scheduled-email.service';
-import { recoverMessageIds, sentMailboxAccount, MailboxAccessError } from '../services/email-recovery.service';
-import {
-  EMAIL_PLACEHOLDERS,
-  PlaceholderValues,
-  checkTemplate,
-  fillText,
-  hasBlocks,
-  hasTemplateTokens,
-  placeholderValues,
-  renderHtml,
-  renderText,
-} from '../lib/email-placeholders';
 import { sendReminderFor } from '../services/onboarding-reminder.service';
 import { isGoogleSheetsConfigured, parseSpreadsheetId, getSpreadsheetInfo } from '../lib/google-sheets';
 import { parseFolderId, checkFolder, testFolderUpload, driveAccountEmail } from '../lib/google-drive';
@@ -71,7 +50,6 @@ import {
   uploadAdminAttachment,
   deleteAdminAttachment,
   resolveAdminAttachments,
-  findOwnedAttachmentIds,
   MAX_ADMIN_ATTACHMENT_BYTES,
   MAX_ADMIN_ATTACHMENTS_PER_EMAIL,
 } from '../services/admin-attachment.service';
@@ -102,9 +80,27 @@ import {
   addMembers,
   removeMember,
   setFields,
-  groupFieldValues,
 } from '../services/admin/groups.service';
 import { OnboardingStatus, onboardingStatus } from '../services/admin/onboarding-status';
+import {
+  MAX_BULK_EMAIL_RECIPIENTS,
+  cancelBatch,
+  cancelForGroup,
+  cancelForUser,
+  executeGroupEmail,
+  executeUserEmail,
+  getEmailForUser,
+  listEmailsForGroup,
+  listEmailsForUser,
+  parseCompose,
+  prepareGroupEmail,
+  prepareUserEmail,
+  recoverForGroup,
+  sendSeparately,
+  threadsForUser,
+} from '../services/admin/emails.service';
+import { listTemplates } from '../services/admin/templates.service';
+import { EMAIL_SANITIZE_OPTIONS } from '../lib/email-markdown';
 
 const router = Router();
 
@@ -137,65 +133,6 @@ const ONBOARDING_DOC_FIELDS = [
 ];
 
 const ONBOARDING_STATUS_ORDER: Record<OnboardingStatus, number> = { pending: 0, expired: 1, completed: 2 };
-
-function unknownPlaceholderMessage(names: string[], allowedKeys: readonly string[] = EMAIL_PLACEHOLDERS): string {
-  const listed = names.map((name) => `{{${name}}}`).join(', ');
-  const allowed = allowedKeys.map((name) => `{{${name}}}`).join(', ');
-  return `${listed} ${names.length === 1 ? 'is not a placeholder' : 'are not placeholders'}. Use ${allowed}.`;
-}
-
-function templateError(texts: Array<string | undefined>, allowedKeys: readonly string[] = EMAIL_PLACEHOLDERS) {
-  const check = checkTemplate(texts, allowedKeys);
-  if (check.syntaxError) return { error: check.syntaxError, reason: 'template_syntax' };
-  if (check.unknown.length) return { error: unknownPlaceholderMessage(check.unknown, allowedKeys), reason: 'unknown_placeholder' };
-  return null;
-}
-
-function fillContentHtml(html: string, values: PlaceholderValues) {
-  const rendered = renderHtml(html, values);
-  if (!hasBlocks(html)) return rendered;
-  const repaired = sanitizeHtml(rendered.text, EXTRA_CONTENT_SANITIZE_OPTIONS).replace(/<p>\s*<\/p>\s*/g, '');
-  return { text: repaired, missing: rendered.missing };
-}
-
-const MAX_BULK_EMAIL_RECIPIENTS = 300;
-
-const BULK_SEND_BUDGET_MS = 15_000;
-
-const EXTRA_CONTENT_SANITIZE_OPTIONS: sanitizeHtml.IOptions = {
-  allowedTags: [
-    'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
-    'p', 'br', 'hr',
-    'strong', 'em', 'del', 'code', 'pre',
-    'ul', 'ol', 'li', 'blockquote',
-    'a', 'table', 'thead', 'tbody', 'tr', 'th', 'td',
-  ],
-  allowedAttributes: {
-    a: ['href', 'target', 'rel', 'style'],
-    '*': ['style'],
-  },
-  allowedSchemes: ['http', 'https', 'mailto'],
-  allowedStyles: {
-    '*': {
-      color: [/^#[0-9a-fA-F]{3,6}$/],
-      'background-color': [/^#[0-9a-fA-F]{3,6}$/],
-      background: [/^none$/, /^#[0-9a-fA-F]{3,6}$/],
-      'font-family': [/^[a-zA-Z, ]+$/],
-      'font-size': [/^\d+(?:px|em)$/],
-      margin: [/^[\d\s.]+(?:px|em)?$/],
-      padding: [/^\d+px$/],
-      'padding-left': [/^\d+px$/],
-      border: [/^none$/, /^.+$/],
-      'border-top': [/^.+$/],
-      'border-left': [/^.+$/],
-      'border-collapse': [/^collapse$/],
-      'border-radius': [/^\d+px$/],
-      'overflow-x': [/^auto$/],
-      width: [/^100%$/],
-      'text-align': [/^left$/],
-    },
-  },
-};
 
 const loginLimiter = rateLimit({
   store: new MongoRateLimitStore('admin-login'),
@@ -539,7 +476,7 @@ router.post('/register-onboarding', requireAdminAuth, requirePermission(Permissi
           {
             firstName: user.firstName,
             onboardingUrl,
-            extraContent: extraContent ? sanitizeHtml(extraContent, EXTRA_CONTENT_SANITIZE_OPTIONS) : undefined,
+            extraContent: extraContent ? sanitizeHtml(extraContent, EMAIL_SANITIZE_OPTIONS) : undefined,
           },
           {
             from: sender,
@@ -1461,18 +1398,12 @@ router.get(
   '/message-templates',
   requireAdminAuth,
   requirePermission(Permission.ManageOnboardings, Permission.ManageUsers, Permission.EmailUsers),
-  async (_req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     try {
-      const templates = await MessageTemplate.find().sort({ name: 1 }).lean();
-      res.json(templates.map((t) => ({
-        id: t._id.toString(),
-        name: t.name,
-        content: t.content,
-        createdAt: t.createdAt,
-      })));
+      const actor = await actorFromRequest(req);
+      sendServiceResult(res, 200, await listTemplates(actor));
     } catch (err) {
-      console.error('[admin/message-templates]', err);
-      res.status(500).json({ error: 'Failed to fetch templates.' });
+      handleServiceError(res, err, 'admin/message-templates', 'Failed to fetch templates.');
     }
   },
 );
@@ -1646,42 +1577,12 @@ router.get(
   requireAdminAuth,
   requirePermission(Permission.EmailUsers),
   async (req: Request, res: Response) => {
-    const { id } = req.params as { id: string };
-
-    if (!Types.ObjectId.isValid(id)) {
-      res.status(400).json({ error: 'Invalid user id.' });
-      return;
-    }
-
     try {
-      const emails = await ScheduledEmail.find({ $or: [{ user: id }, { recipients: id }] })
-        .sort({ scheduledAt: -1 })
-        .limit(100)
-        .lean();
-
-      res.json(emails.map((email) => ({
-        id: email._id.toString(),
-        title: email.title,
-        subject: email.subject ?? null,
-        status: email.status,
-        scheduledAt: email.scheduledAt,
-        sentAt: email.sentAt ?? null,
-        cancelledAt: email.cancelledAt ?? null,
-        cc: email.cc ?? [],
-        bcc: email.bcc ?? [],
-        threaded: !!email.onboardingAuth,
-        batchId: email.batchId ? email.batchId.toString() : null,
-        combined: Array.isArray(email.recipients),
-        recipientCount: Array.isArray(email.recipients) ? email.recipients.length : 1,
-        attachmentCount: email.attachments?.length ?? 0,
-        isReply: !!email.replyTo,
-        attempts: email.attempts ?? 0,
-        lastError: email.lastError ?? null,
-        createdAt: email.createdAt,
-      })));
+      const actor = await actorFromRequest(req);
+      const { id } = req.params as { id: string };
+      sendServiceResult(res, 200, await listEmailsForUser(actor, id));
     } catch (err) {
-      console.error('[admin/users/:id/emails]', err);
-      res.status(500).json({ error: 'Failed to fetch emails.' });
+      handleServiceError(res, err, 'admin/users/:id/emails', 'Failed to fetch emails.');
     }
   },
 );
@@ -1691,100 +1592,13 @@ router.get(
   requireAdminAuth,
   requirePermission(Permission.EmailUsers),
   async (req: Request, res: Response) => {
-    const { id, emailId } = req.params as { id: string; emailId: string };
-
-    if (!Types.ObjectId.isValid(id) || !Types.ObjectId.isValid(emailId)) {
-      res.status(400).json({ error: 'Invalid id.' });
-      return;
-    }
-
     try {
-      const email = await ScheduledEmail.findOne({ _id: emailId, $or: [{ user: id }, { recipients: id }] })
-        .populate<{ user: IUser }>('user', 'firstName lastName email')
-        .populate<{ recipients: IUser[] }>('recipients', 'firstName lastName email')
-        .populate<{ attachments: Array<{ originalName: string; sizeBytes: number }> }>('attachments', 'originalName sizeBytes')
-        .populate<{ replyTo: { title: string; subject?: string } }>('replyTo', 'title subject')
-        .populate<{ createdBy: IUser }>('createdBy', 'firstName lastName email')
-        .populate<{ cancelledBy: IUser }>('cancelledBy', 'firstName lastName email')
-        .populate<{ onboardingAuth: IOnboardingAuth }>('onboardingAuth', 'company location inviteSubject')
-        .lean();
-
-      if (!email) {
-        res.status(404).json({ error: 'Email not found.' });
-        return;
-      }
-
-      const person = (value: unknown) => {
-        const u = value as IUser | undefined;
-        if (!u?.email) return null;
-        return { name: `${u.firstName} ${u.lastName}`.trim(), email: u.email };
-      };
-
-      const thread = email.onboardingAuth as IOnboardingAuth | undefined;
-
-      const lastLog = await EmailLog.findOne(
-        { scheduledEmail: email._id },
-        { status: 1, accepted: 1, rejected: 1, smtpResponse: 1, error: 1, durationMs: 1, createdAt: 1 },
-      )
-        .sort({ createdAt: -1 })
-        .lean();
-
-      let batch: { id: string; total: number; pending: number } | null = null;
-      if (email.batchId) {
-        const [total, pending] = await Promise.all([
-          ScheduledEmail.countDocuments({ batchId: email.batchId }),
-          ScheduledEmail.countDocuments({ batchId: email.batchId, status: ScheduledEmailStatus.Pending }),
-        ]);
-        batch = { id: email.batchId.toString(), total, pending };
-      }
-
-      res.json({
-        id: email._id.toString(),
-        title: email.title,
-        subject: email.subject ?? email.title,
-        subtitle: email.subtitle ?? null,
-        contentHtml: email.contentHtml,
-        contentMarkdown: email.contentMarkdown ?? null,
-        status: email.status,
-        to: person(email.user),
-        combined: Array.isArray(email.recipients),
-        addressing: email.addressing ?? null,
-        attachments: (email.attachments ?? []).map((file) => ({ name: file.originalName, sizeBytes: file.sizeBytes })),
-        replyTo: email.replyTo ? { subject: email.replyTo.subject || email.replyTo.title } : null,
-        delivery: lastLog
-          ? {
-              status: lastLog.status,
-              accepted: lastLog.accepted,
-              rejected: lastLog.rejected,
-              serverResponse: lastLog.smtpResponse ?? null,
-              error: lastLog.error ?? null,
-              at: lastLog.createdAt,
-            }
-          : null,
-        recipients: Array.isArray(email.recipients) ? email.recipients.map(person).filter(Boolean) : null,
-        cc: email.cc ?? [],
-        bcc: email.bcc ?? [],
-        sentBy: person(email.createdBy),
-        cancelledBy: person(email.cancelledBy),
-        thread: thread
-          ? {
-              id: (thread._id as object).toString(),
-              company: thread.company,
-              location: thread.location,
-              subject: thread.inviteSubject ?? null,
-            }
-          : null,
-        scheduledAt: email.scheduledAt,
-        sentAt: email.sentAt ?? null,
-        cancelledAt: email.cancelledAt ?? null,
-        createdAt: email.createdAt,
-        attempts: email.attempts ?? 0,
-        lastError: email.lastError ?? null,
-        batch,
-      });
+      const actor = await actorFromRequest(req);
+      const { id, emailId } = req.params as { id: string; emailId: string };
+      const { createdVia: _createdVia, mcpClientName: _mcpClientName, ...detail } = await getEmailForUser(actor, id, emailId);
+      sendServiceResult(res, 200, detail);
     } catch (err) {
-      console.error('[admin/users/:id/emails/:emailId]', err);
-      res.status(500).json({ error: 'Failed to fetch the email.' });
+      handleServiceError(res, err, 'admin/users/:id/emails/:emailId', 'Failed to fetch the email.');
     }
   },
 );
@@ -1794,52 +1608,12 @@ router.post(
   requireAdminAuth,
   requirePermission(Permission.EmailUsers),
   async (req: Request, res: Response) => {
-    const { id, emailId } = req.params as { id: string; emailId: string };
-
-    if (!Types.ObjectId.isValid(id) || !Types.ObjectId.isValid(emailId)) {
-      res.status(400).json({ error: 'Invalid id.' });
-      return;
-    }
-
     try {
-      const email = await ScheduledEmail.findOne({ _id: emailId, user: id });
-      if (!email) {
-        const combined = await ScheduledEmail.exists({ _id: emailId, recipients: id });
-        res.status(combined ? 409 : 404).json({
-          error: combined
-            ? "This email goes to a whole group in one message. Cancel it from the group's page."
-            : 'Email not found.',
-        });
-        return;
-      }
-
-      if (email.status !== ScheduledEmailStatus.Pending) {
-        res.status(409).json({
-          error: email.status === ScheduledEmailStatus.Sent
-            ? 'That email has already been sent.'
-            : `That email is ${email.status} and cannot be cancelled.`,
-        });
-        return;
-      }
-
-      const updated = await ScheduledEmail.updateOne(
-        { _id: email._id, status: ScheduledEmailStatus.Pending, ...notLockedFilter(new Date()) },
-        {
-          status: ScheduledEmailStatus.Cancelled,
-          cancelledAt: new Date(),
-          cancelledBy: req.admin!._id as Types.ObjectId,
-        },
-      );
-
-      if (!updated.modifiedCount) {
-        res.status(409).json({ error: 'That email is being sent right now and can no longer be cancelled.' });
-        return;
-      }
-
-      res.json({ id: emailId, cancelled: true });
+      const actor = await actorFromRequest(req);
+      const { id, emailId } = req.params as { id: string; emailId: string };
+      sendServiceResult(res, 200, await cancelForUser(actor, id, emailId));
     } catch (err) {
-      console.error('[admin/users/:id/emails/:emailId/cancel]', err);
-      res.status(500).json({ error: 'Failed to cancel the email.' });
+      handleServiceError(res, err, 'admin/users/:id/emails/:emailId/cancel', 'Failed to cancel the email.');
     }
   },
 );
@@ -1849,54 +1623,12 @@ router.get(
   requireAdminAuth,
   requirePermission(Permission.EmailUsers),
   async (req: Request, res: Response) => {
-    const { id } = req.params as { id: string };
-
-    if (!Types.ObjectId.isValid(id)) {
-      res.status(400).json({ error: 'Invalid user id.' });
-      return;
-    }
-
     try {
-      const auths = await OnboardingAuth.find(
-        { user: id },
-        { _id: 1, company: 1, location: 1, createdAt: 1, inviteMessageId: 1, inviteSubject: 1 },
-      )
-        .sort({ createdAt: -1 })
-        .lean();
-
-      const emails = await ScheduledEmail.find(
-        {
-          $or: [{ user: id }, { recipients: id }],
-          status: ScheduledEmailStatus.Sent,
-          messageId: { $exists: true },
-        },
-        { _id: 1, title: 1, subject: 1, sentAt: 1 },
-      )
-        .sort({ sentAt: -1 })
-        .limit(30)
-        .lean();
-
-      res.json([
-        ...emails.map((email) => ({
-          kind: 'email',
-          id: email._id.toString(),
-          subject: email.subject || email.title,
-          createdAt: email.sentAt ?? null,
-          canReply: true,
-        })),
-        ...auths.map((auth) => ({
-          kind: 'onboarding',
-          id: auth._id.toString(),
-          company: auth.company,
-          location: auth.location,
-          subject: auth.inviteSubject ?? null,
-          createdAt: auth.createdAt,
-          canReply: !!auth.inviteMessageId,
-        })),
-      ]);
+      const actor = await actorFromRequest(req);
+      const { id } = req.params as { id: string };
+      sendServiceResult(res, 200, await threadsForUser(actor, id));
     } catch (err) {
-      console.error('[admin/users/:id/threads]', err);
-      res.status(500).json({ error: 'Failed to fetch onboarding threads.' });
+      handleServiceError(res, err, 'admin/users/:id/threads', 'Failed to fetch onboarding threads.');
     }
   },
 );
@@ -1906,336 +1638,50 @@ router.post(
   requireAdminAuth,
   requirePermission(Permission.EmailUsers),
   async (req: Request, res: Response) => {
-    const { id } = req.params as { id: string };
-    const { title, subtitle, content, contentMarkdown, cc, bcc, scheduledAt, onboardingId, replyToEmailId, attachmentIds } = req.body as {
-      title?: string;
-      subtitle?: string;
-      content?: string;
-      contentMarkdown?: string;
-      cc?: string | string[];
-      bcc?: string | string[];
-      scheduledAt?: string;
-      onboardingId?: string;
-      replyToEmailId?: string;
-      attachmentIds?: unknown;
-    };
-
-    if (!Types.ObjectId.isValid(id)) {
-      res.status(400).json({ error: 'Invalid user id.' });
-      return;
-    }
-
-    if (!title || !title.trim()) {
-      res.status(400).json({ error: 'A title is required.' });
-      return;
-    }
-
-    if (!content || !content.trim()) {
-      res.status(400).json({ error: 'A message is required.' });
-      return;
-    }
-
-    const invalidTemplate = templateError([title, subtitle, content, contentMarkdown]);
-    if (invalidTemplate) {
-      res.status(400).json(invalidTemplate);
-      return;
-    }
-
-    let when: Date | undefined;
-    if (scheduledAt) {
-      if (Number.isNaN(Date.parse(scheduledAt))) {
-        res.status(400).json({ error: 'Invalid schedule date.' });
-        return;
-      }
-      when = new Date(scheduledAt);
-      if (when.getTime() <= Date.now()) {
-        res.status(400).json({ error: 'The scheduled time must be in the future.' });
-        return;
-      }
-    }
-
     try {
-      const user = await User.findById(id);
-      if (!user) {
-        res.status(404).json({ error: 'User not found.' });
-        return;
-      }
-
-      if (onboardingId && replyToEmailId) {
-        res.status(400).json({ error: 'Reply in either an onboarding thread or an earlier email, not both.' });
-        return;
-      }
-
-      const attachments = await findOwnedAttachmentIds(attachmentIds, req.admin!._id as Types.ObjectId);
-      if (!attachments) {
-        res.status(400).json({ error: 'One or more attachments could not be found. Please re-attach and try again.' });
-        return;
-      }
-      if (attachments.length > MAX_ADMIN_ATTACHMENTS_PER_EMAIL) {
-        res.status(400).json({ error: `Attach at most ${MAX_ADMIN_ATTACHMENTS_PER_EMAIL} files.` });
-        return;
-      }
-
-      let emailThread: ReturnType<typeof replyThread> = null;
-      let replyTo: Types.ObjectId | undefined;
-      if (replyToEmailId) {
-        if (!Types.ObjectId.isValid(replyToEmailId)) {
-          res.status(400).json({ error: 'Invalid email to reply to.' });
-          return;
-        }
-        const parent = await ScheduledEmail.findOne({
-          _id: replyToEmailId,
-          $or: [{ user: user._id }, { recipients: user._id }],
-        }).lean();
-        if (!parent) {
-          res.status(404).json({ error: 'That email was not sent to this user.' });
-          return;
-        }
-        emailThread = parent.status === ScheduledEmailStatus.Sent ? replyThread(parent) : null;
-        if (!emailThread) {
-          res.status(409).json({
-            error: 'That email was sent before replies were supported (or has not been sent yet), so it cannot be replied to. Send a separate email instead.',
-            reason: 'no_thread',
-          });
-          return;
-        }
-        replyTo = parent._id as Types.ObjectId;
-      }
-
-      let thread: { auth: IOnboardingAuth; subject: string } | undefined;
-
-      if (onboardingId) {
-        if (!Types.ObjectId.isValid(onboardingId)) {
-          res.status(400).json({ error: 'Invalid onboarding.' });
-          return;
-        }
-
-        const auth = await OnboardingAuth.findById(onboardingId);
-        if (!auth || String(auth.user) !== String(user._id)) {
-          res.status(404).json({ error: 'That onboarding does not belong to this user.' });
-          return;
-        }
-
-        if (!auth.inviteMessageId) {
-          res.status(409).json({
-            error: "That onboarding's invite predates email threading, so it can't be replied to. Send it as a separate email instead.",
-            reason: 'no_thread',
-          });
-          return;
-        }
-
-        const base = auth.inviteSubject || title.trim();
-        thread = { auth, subject: /^re:/i.test(base) ? base : `Re: ${base}` };
-      }
-
-      const toArray = (v: string | string[] | undefined) => (v ? (Array.isArray(v) ? v : [v]) : undefined);
-      const values = placeholderValues(user);
-
-      const record = await createScheduledEmail({
-        userId: user._id as Types.ObjectId,
-        title: fillText(title.trim(), values),
-        subject: thread?.subject ?? emailThread?.subject,
-        subtitle: subtitle?.trim() ? fillText(subtitle.trim(), values) : undefined,
-        contentHtml: fillContentHtml(sanitizeHtml(content, EXTRA_CONTENT_SANITIZE_OPTIONS), values).text,
-        contentMarkdown: contentMarkdown ? fillText(contentMarkdown, values) : contentMarkdown,
-        cc: toArray(cc),
-        bcc: toArray(bcc),
-        onboardingAuth: thread ? (thread.auth._id as Types.ObjectId) : undefined,
-        inReplyTo: thread?.auth.inviteMessageId ?? emailThread?.inReplyTo,
-        references: thread?.auth.inviteMessageId ? [thread.auth.inviteMessageId] : emailThread?.references,
-        replyTo,
-        attachments,
-        scheduledAt: when,
-        createdBy: req.admin!._id as Types.ObjectId,
+      const actor = await actorFromRequest(req);
+      const { id } = req.params as { id: string };
+      const body = (req.body ?? {}) as {
+        title?: string;
+        subtitle?: string;
+        content?: string;
+        contentMarkdown?: string;
+        cc?: string | string[];
+        bcc?: string | string[];
+        scheduledAt?: string;
+        onboardingId?: string;
+        replyToEmailId?: string;
+        attachmentIds?: unknown;
+      };
+      const prepared = await prepareUserEmail(actor, {
+        userId: id,
+        title: body.title,
+        subtitle: body.subtitle,
+        content: body.content,
+        contentMarkdown: body.contentMarkdown,
+        cc: body.cc,
+        bcc: body.bcc,
+        scheduledAt: body.scheduledAt,
+        onboardingId: body.onboardingId,
+        replyToEmailId: body.replyToEmailId,
+        attachmentIds: body.attachmentIds,
       });
+      const result = await executeUserEmail(actor, prepared, {});
 
-      if (when) {
-        res.status(201).json({
-          id: (record._id as object).toString(),
-          scheduled: true,
-          scheduledAt: record.scheduledAt,
-        });
+      if (result.scheduled) {
+        sendServiceResult(res, 201, { id: result.id, scheduled: true, scheduledAt: result.scheduledAt });
         return;
       }
-
-      const outcome = await deliverScheduledEmail(record);
-
-      if (outcome === 'failed') {
-        const saved = await ScheduledEmail.findById(record._id);
-        res.status(502).json({ error: saved?.lastError || "The email couldn't be sent." });
+      if (result.error !== undefined) {
+        sendServiceResult(res, 502, { error: result.error });
         return;
       }
-
-      res.status(201).json({ id: (record._id as object).toString(), scheduled: false, sent: outcome === 'sent', queued: outcome === 'skipped' });
+      sendServiceResult(res, 201, { id: result.id, scheduled: false, sent: result.sent, queued: result.queued });
     } catch (err) {
-      console.error('[admin/users/:id/send-email]', err);
-      res.status(500).json({ error: 'Failed to send the email.' });
+      handleServiceError(res, err, 'admin/users/:id/send-email', 'Failed to send the email.');
     }
   },
 );
-
-interface ComposeInput {
-  title: string;
-  subtitle?: string;
-  contentHtml: string;
-  contentMarkdown?: string;
-  cc?: string[];
-  bcc?: string[];
-  when?: Date;
-}
-
-type ComposeResult = { input: ComposeInput } | { error: string; reason?: string };
-
-function parseCompose(body: Record<string, unknown>, personalized: boolean, allowedKeys: readonly string[] = EMAIL_PLACEHOLDERS): ComposeResult {
-  const { title, subtitle, content, contentMarkdown, cc, bcc, scheduledAt } = body as {
-    title?: string;
-    subtitle?: string;
-    content?: string;
-    contentMarkdown?: string;
-    cc?: string | string[];
-    bcc?: string | string[];
-    scheduledAt?: string;
-  };
-
-  if (!title || typeof title !== 'string' || !title.trim()) return { error: 'A title is required.' };
-  if (!content || typeof content !== 'string' || !content.trim()) return { error: 'A message is required.' };
-
-  if (!personalized && hasTemplateTokens(title, subtitle, content, contentMarkdown)) {
-    return {
-      error: 'Placeholders like {{firstName}} only work when each member gets a separate email.',
-      reason: 'placeholder_in_combined',
-    };
-  }
-
-  const invalidTemplate = templateError([title, subtitle, content, contentMarkdown], allowedKeys);
-  if (invalidTemplate) return invalidTemplate;
-
-  let when: Date | undefined;
-  if (scheduledAt) {
-    if (Number.isNaN(Date.parse(scheduledAt))) return { error: 'Invalid schedule date.' };
-    when = new Date(scheduledAt);
-    if (when.getTime() <= Date.now()) return { error: 'The scheduled time must be in the future.' };
-  }
-
-  const toArray = (v: string | string[] | undefined) => (v ? (Array.isArray(v) ? v : [v]) : undefined);
-
-  return {
-    input: {
-      title: title.trim(),
-      subtitle: subtitle?.trim() || undefined,
-      contentHtml: sanitizeHtml(content, EXTRA_CONTENT_SANITIZE_OPTIONS),
-      contentMarkdown,
-      cc: toArray(cc),
-      bcc: toArray(bcc),
-      when,
-    },
-  };
-}
-
-type Recipient = { _id: unknown; firstName?: string; lastName?: string; email?: string };
-
-function mergeCc(common: string[] | undefined, extra: string[] | undefined, recipient?: string): string[] | undefined {
-  const seen = new Set<string>();
-  const own = recipient?.toLowerCase();
-  const merged = [...(common ?? []), ...(extra ?? [])].filter((address) => {
-    const key = address.trim().toLowerCase();
-    if (!key || key === own || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-  return merged.length ? merged : undefined;
-}
-
-interface SeparateSendOptions {
-  userGroup?: Types.ObjectId;
-  memberCc?: Map<string, string[]>;
-  attachments?: Types.ObjectId[];
-  memberAttachments?: Map<string, Types.ObjectId[]>;
-  threads?: Map<string, { inReplyTo: string; references: string[]; subject: string; replyTo: Types.ObjectId }>;
-  fieldValues?: Map<string, Record<string, string>>;
-}
-
-function recipientValues(user: Recipient, options: SeparateSendOptions): PlaceholderValues {
-  return { ...(options.fieldValues?.get(String(user._id)) ?? {}), ...placeholderValues(user) };
-}
-
-function missingFieldValues(users: Recipient[], input: ComposeInput, options: SeparateSendOptions, labels: Map<string, string>) {
-  const report: Array<{ id: string; name: string; fields: string[] }> = [];
-  for (const user of users) {
-    const values = recipientValues(user, options);
-    const missing = new Set<string>([
-      ...renderText(input.title, values).missing,
-      ...(input.subtitle ? renderText(input.subtitle, values).missing : []),
-      ...renderHtml(input.contentHtml, values).missing,
-    ]);
-    const fields = [...missing].filter((key) => labels.has(key)).map((key) => labels.get(key)!);
-    if (fields.length) {
-      report.push({
-        id: String(user._id),
-        name: [user.firstName, user.lastName].filter(Boolean).join(' ').trim() || user.email || String(user._id),
-        fields,
-      });
-    }
-  }
-  return report;
-}
-
-function missingValuesMessage(report: Array<{ name: string; fields: string[] }>): string {
-  const shown = report.slice(0, 5).map((entry) => `${entry.name} (${entry.fields.join(', ')})`);
-  const rest = report.length - shown.length;
-  return `${report.length === 1 ? 'One person is' : `${report.length} people are`} missing details this email needs: ${shown.join('; ')}${rest ? `; and ${rest} more` : ''}. Fill them in on the group's Details tab, or put that text inside {{#if …}}…{{else}}…{{/if}} so it is skipped when empty.`;
-}
-
-async function sendSeparately(
-  users: Recipient[],
-  input: ComposeInput,
-  adminId: Types.ObjectId,
-  startedAt: number,
-  options: SeparateSendOptions = {},
-) {
-  const batchId = new Types.ObjectId();
-
-  const records = await createScheduledEmails(users.map((user) => {
-    const values = recipientValues(user, options);
-    const key = String(user._id);
-    const thread = options.threads?.get(key);
-    return {
-      userId: user._id as Types.ObjectId,
-      title: fillText(input.title, values),
-      subject: thread?.subject,
-      subtitle: input.subtitle ? fillText(input.subtitle, values) : undefined,
-      contentHtml: fillContentHtml(input.contentHtml, values).text,
-      contentMarkdown: input.contentMarkdown ? fillText(input.contentMarkdown, values) : input.contentMarkdown,
-      cc: mergeCc(input.cc, options.memberCc?.get(key), user.email),
-      bcc: input.bcc,
-      inReplyTo: thread?.inReplyTo,
-      references: thread?.references,
-      replyTo: thread?.replyTo,
-      attachments: [...(options.attachments ?? []), ...(options.memberAttachments?.get(key) ?? [])],
-      scheduledAt: input.when,
-      batchId,
-      batchTitle: input.title,
-      userGroup: options.userGroup,
-      createdBy: adminId,
-    };
-  }));
-
-  if (input.when) {
-    return { batchId: batchId.toString(), total: records.length, scheduled: true, scheduledAt: input.when };
-  }
-
-  const result = await deliverScheduledEmails(records, startedAt + BULK_SEND_BUDGET_MS);
-  const failed = await ScheduledEmail.countDocuments({ batchId, status: ScheduledEmailStatus.Failed });
-
-  return {
-    batchId: batchId.toString(),
-    total: records.length,
-    scheduled: false,
-    sent: result.sent,
-    failed,
-    queued: records.length - result.sent - failed,
-  };
-}
 
 router.post(
   '/users/bulk-send-email',
@@ -2292,108 +1738,16 @@ router.post(
   requireAdminAuth,
   requirePermission(Permission.EmailUsers),
   async (req: Request, res: Response) => {
-    const { batchId } = req.params as { batchId: string };
-
-    if (!Types.ObjectId.isValid(batchId)) {
-      res.status(400).json({ error: 'Invalid group id.' });
-      return;
-    }
-
     try {
-      const total = await ScheduledEmail.countDocuments({ batchId });
-      if (!total) {
-        res.status(404).json({ error: 'Group email not found.' });
-        return;
-      }
-
-      const now = new Date();
-      const updated = await ScheduledEmail.updateMany(
-        { batchId, status: ScheduledEmailStatus.Pending, ...notLockedFilter(now) },
-        {
-          status: ScheduledEmailStatus.Cancelled,
-          cancelledAt: now,
-          cancelledBy: req.admin!._id as Types.ObjectId,
-        },
-      );
-
-      const remaining = await ScheduledEmail.countDocuments({ batchId, status: ScheduledEmailStatus.Pending });
-
-      res.json({ batchId, total, cancelled: updated.modifiedCount, stillSending: remaining });
+      const actor = await actorFromRequest(req);
+      const { batchId } = req.params as { batchId: string };
+      sendServiceResult(res, 200, await cancelBatch(actor, batchId));
     } catch (err) {
-      console.error('[admin/email-batches/:batchId/cancel]', err);
-      res.status(500).json({ error: 'Failed to cancel the group email.' });
+      handleServiceError(res, err, 'admin/email-batches/:batchId/cancel', 'Failed to cancel the group email.');
     }
   },
 );
 
-const MAX_CC_PER_MEMBER = 10;
-
-async function parseGroupAttachments(
-  common: unknown,
-  perMemberRaw: unknown,
-  memberIds: Set<string>,
-  adminId: Types.ObjectId,
-): Promise<{ error: string; status: number } | { common: Types.ObjectId[]; perMember: Map<string, Types.ObjectId[]> }> {
-  const commonIds = await findOwnedAttachmentIds(common, adminId);
-  if (!commonIds) return { error: 'One or more attachments could not be found. Please re-attach and try again.', status: 400 };
-
-  const perMember = new Map<string, Types.ObjectId[]>();
-  if (perMemberRaw !== undefined && perMemberRaw !== null) {
-    if (typeof perMemberRaw !== 'object' || Array.isArray(perMemberRaw)) {
-      return { error: 'memberAttachments must map members to their files.', status: 400 };
-    }
-    for (const [memberId, ids] of Object.entries(perMemberRaw as Record<string, unknown>)) {
-      if (!memberIds.has(memberId)) return { error: 'Files were attached for someone who is not in this group.', status: 400 };
-      const owned = await findOwnedAttachmentIds(ids, adminId);
-      if (!owned) return { error: 'One or more attachments could not be found. Please re-attach and try again.', status: 400 };
-      if (owned.length) perMember.set(memberId, owned);
-    }
-  }
-
-  const tooMany = commonIds.length > MAX_ADMIN_ATTACHMENTS_PER_EMAIL ||
-    [...perMember.values()].some((ids) => commonIds.length + ids.length > MAX_ADMIN_ATTACHMENTS_PER_EMAIL);
-  if (tooMany) return { error: `Each email can have at most ${MAX_ADMIN_ATTACHMENTS_PER_EMAIL} attachments.`, status: 400 };
-
-  return { common: commonIds, perMember };
-}
-
-async function findGroupReplyParent(groupId: Types.ObjectId, replyToId: string) {
-  if (!Types.ObjectId.isValid(replyToId)) return null;
-  const sent = { userGroup: groupId, status: ScheduledEmailStatus.Sent, messageId: { $exists: true } };
-
-  const batch = await ScheduledEmail.find({ ...sent, batchId: replyToId }).lean();
-  if (batch.length) return { kind: 'separate' as const, parents: batch, recipientIds: new Set<string>() };
-
-  const combined = await ScheduledEmail.findOne({ ...sent, _id: replyToId, recipients: { $exists: true } }).lean();
-  if (combined) {
-    return {
-      kind: 'combined' as const,
-      parents: [combined],
-      recipientIds: new Set((combined.recipients ?? []).map(String)),
-    };
-  }
-  return null;
-}
-
-function parseMemberCc(
-  raw: unknown,
-  memberIds: Set<string>,
-): { error: string } | { entries: Map<string, string[]> } {
-  const entries = new Map<string, string[]>();
-  if (raw === undefined || raw === null) return { entries };
-  if (typeof raw !== 'object' || Array.isArray(raw)) return { error: 'memberCc must map members to the people to CC.' };
-
-  for (const [memberId, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (!memberIds.has(memberId)) return { error: 'A CC was picked for someone who is not in this group.' };
-    if (!Array.isArray(value)) return { error: 'memberCc must map members to the people to CC.' };
-    const ids = [...new Set(value.map(String))];
-    if (ids.some((id) => !Types.ObjectId.isValid(id))) return { error: 'Invalid user id in CC.' };
-    if (ids.length > MAX_CC_PER_MEMBER) return { error: `Pick at most ${MAX_CC_PER_MEMBER} people to CC for each member.` };
-    if (ids.length) entries.set(memberId, ids);
-  }
-
-  return { entries };
-}
 router.get(
   '/user-directory',
   requireAdminAuth,
@@ -2568,190 +1922,75 @@ router.post(
   requirePermission(Permission.EmailUsers),
   async (req: Request, res: Response) => {
     const startedAt = Date.now();
-    const { id } = req.params as { id: string };
-    const { mode, addressing, memberCc, attachmentIds, memberAttachments, replyToId } = req.body as {
-      mode?: string;
-      addressing?: string;
-      memberCc?: unknown;
-      attachmentIds?: unknown;
-      memberAttachments?: unknown;
-      replyToId?: string;
-    };
-
-    if (!Types.ObjectId.isValid(id)) {
-      res.status(400).json({ error: 'Invalid group id.' });
-      return;
-    }
-
-    if (mode !== 'combined' && mode !== 'separate') {
-      res.status(400).json({ error: 'Choose whether to send one combined email or separate emails.' });
-      return;
-    }
-
-    if (mode === 'combined' && addressing !== undefined && addressing !== CombinedAddressing.To && addressing !== CombinedAddressing.Bcc) {
-      res.status(400).json({ error: 'Invalid addressing option.' });
-      return;
-    }
-
     try {
-      const group = await UserGroup.findById(id);
-      if (!group) {
-        res.status(404).json({ error: 'Group not found.' });
-        return;
-      }
-
-      const fieldLabels = new Map(group.fields.map((field) => [field.key, field.label]));
-      const parsed = parseCompose(req.body, mode === 'separate', [...EMAIL_PLACEHOLDERS, ...fieldLabels.keys()]);
-      if ('error' in parsed) {
-        res.status(400).json({ error: parsed.error, reason: parsed.reason });
-        return;
-      }
-
-      const members = await User.find({ _id: { $in: group.members } }, { firstName: 1, lastName: 1, email: 1 })
-        .sort({ firstName: 1, lastName: 1 })
-        .collation({ locale: 'en' })
-        .lean();
-
-      if (!members.length) {
-        res.status(400).json({ error: 'This group has no members yet.' });
-        return;
-      }
-
-      if (members.length > MAX_BULK_EMAIL_RECIPIENTS) {
-        res.status(400).json({ error: `A group email can go to at most ${MAX_BULK_EMAIL_RECIPIENTS} people at once.` });
-        return;
-      }
-
-      const adminId = req.admin!._id as Types.ObjectId;
-      const groupId = group._id as Types.ObjectId;
-
-      const ccPicks = parseMemberCc(memberCc, new Set(members.map((member) => String(member._id))));
-      if ('error' in ccPicks) {
-        res.status(400).json({ error: ccPicks.error });
-        return;
-      }
-      if (mode === 'combined' && ccPicks.entries.size) {
-        res.status(400).json({ error: 'A different CC for each member only works when each member gets a separate email.' });
-        return;
-      }
-
-      const memberIds = new Set(members.map((member) => String(member._id)));
-      const files = await parseGroupAttachments(attachmentIds, memberAttachments, memberIds, adminId);
-      if ('error' in files) {
-        res.status(files.status).json({ error: files.error });
-        return;
-      }
-      if (mode === 'combined' && files.perMember.size) {
-        res.status(400).json({ error: 'Different files for each member only work when each member gets a separate email.' });
-        return;
-      }
-
-      const reply = replyToId ? await findGroupReplyParent(groupId, replyToId) : null;
-      if (replyToId && !reply) {
-        res.status(409).json({
-          error: 'That email cannot be replied to: it was sent before replies were supported, or has not been sent yet.',
-          reason: 'no_thread',
-        });
-        return;
-      }
-      if (reply && mode === 'combined' && reply.kind !== 'combined') {
-        res.status(400).json({ error: 'Separate emails can only be replied to with separate emails.' });
-        return;
-      }
-
-      if (mode === 'separate') {
-        const ccUserIds = [...new Set([...ccPicks.entries.values()].flat())];
-        const ccUsers = ccUserIds.length
-          ? await User.find({ _id: { $in: ccUserIds } }, { email: 1 }).lean()
-          : [];
-        if (ccUsers.length !== ccUserIds.length) {
-          res.status(404).json({ error: 'Some of the people picked for CC no longer exist. Reload the page and try again.' });
-          return;
-        }
-        const emailById = new Map(ccUsers.map((user) => [String(user._id), user.email]));
-        const ccByMember = new Map(
-          [...ccPicks.entries].map(([memberId, ids]) => [memberId, ids.map((ccId) => emailById.get(ccId)!)]),
-        );
-
-        const threads = new Map<string, { inReplyTo: string; references: string[]; subject: string; replyTo: Types.ObjectId }>();
-        if (reply) {
-          for (const member of members) {
-            const key = String(member._id);
-            const parent = reply.kind === 'combined'
-              ? (reply.recipientIds.has(key) ? reply.parents[0] : undefined)
-              : reply.parents.find((record) => String(record.user) === key);
-            const thread = parent ? replyThread(parent) : null;
-            if (parent && thread) threads.set(key, { ...thread, replyTo: parent._id as Types.ObjectId });
-          }
-        }
-
-        const options: SeparateSendOptions = {
-          userGroup: groupId,
-          memberCc: ccByMember,
-          attachments: files.common,
-          memberAttachments: files.perMember,
-          threads,
-          fieldValues: new Map(members.map((member) => [String(member._id), groupFieldValues(group, String(member._id))])),
-        };
-        const missing = missingFieldValues(members, parsed.input, options, fieldLabels);
-        if (missing.length) {
-          res.status(400).json({ error: missingValuesMessage(missing), reason: 'missing_values', missing });
-          return;
-        }
-
-        const result = await sendSeparately(members, parsed.input, adminId, startedAt, options);
-        res.status(201).json(reply ? { ...result, threaded: threads.size, unthreaded: members.length - threads.size } : result);
-        return;
-      }
-
-      const input = parsed.input;
-      const combinedThread = reply ? replyThread(reply.parents[0]) : null;
-      const record = await createScheduledEmail({
-        recipients: members.map((member) => member._id as Types.ObjectId),
-        addressing: addressing === CombinedAddressing.Bcc ? CombinedAddressing.Bcc : CombinedAddressing.To,
-        userGroup: groupId,
-        title: input.title,
-        subtitle: input.subtitle,
-        contentHtml: input.contentHtml,
-        contentMarkdown: input.contentMarkdown,
-        cc: input.cc,
-        bcc: input.bcc,
-        subject: combinedThread?.subject,
-        inReplyTo: combinedThread?.inReplyTo,
-        references: combinedThread?.references,
-        replyTo: reply ? (reply.parents[0]._id as Types.ObjectId) : undefined,
-        attachments: files.common,
-        scheduledAt: input.when,
-        createdBy: adminId,
+      const actor = await actorFromRequest(req);
+      const { id } = req.params as { id: string };
+      const body = (req.body ?? {}) as {
+        mode?: string;
+        addressing?: string;
+        title?: string;
+        subtitle?: string;
+        content?: string;
+        contentMarkdown?: string;
+        cc?: string | string[];
+        bcc?: string | string[];
+        scheduledAt?: string;
+        memberCc?: unknown;
+        attachmentIds?: unknown;
+        memberAttachments?: unknown;
+        replyToId?: string;
+      };
+      const prepared = await prepareGroupEmail(actor, {
+        groupId: id,
+        mode: body.mode,
+        addressing: body.addressing,
+        title: body.title,
+        subtitle: body.subtitle,
+        content: body.content,
+        contentMarkdown: body.contentMarkdown,
+        cc: body.cc,
+        bcc: body.bcc,
+        scheduledAt: body.scheduledAt,
+        memberCc: body.memberCc,
+        attachmentIds: body.attachmentIds,
+        memberAttachments: body.memberAttachments,
+        replyToId: body.replyToId,
       });
+      const result = await executeGroupEmail(actor, prepared, { startedAt });
+      const replyCounts = result.threaded !== undefined ? { threaded: result.threaded, unthreaded: result.unthreaded } : {};
 
-      if (input.when) {
-        res.status(201).json({
-          id: (record._id as object).toString(),
-          total: members.length,
-          scheduled: true,
-          scheduledAt: record.scheduledAt,
-        });
+      if (result.mode === 'separate') {
+        sendServiceResult(res, 201, result.scheduled
+          ? { batchId: result.batchId, total: result.total, scheduled: true, scheduledAt: result.scheduledAt, ...replyCounts }
+          : {
+              batchId: result.batchId,
+              total: result.total,
+              scheduled: false,
+              sent: result.sentNow,
+              failed: result.failed,
+              queued: result.queued,
+              ...replyCounts,
+            });
         return;
       }
 
-      const outcome = await deliverScheduledEmail(record);
-      if (outcome === 'failed') {
-        const saved = await ScheduledEmail.findById(record._id);
-        res.status(502).json({ error: saved?.lastError || "The email couldn't be sent." });
+      if (result.scheduled) {
+        sendServiceResult(res, 201, { id: result.id, total: result.total, scheduled: true, scheduledAt: result.scheduledAt });
         return;
       }
-
-      res.status(201).json({
-        id: (record._id as object).toString(),
-        total: members.length,
+      if (result.error !== undefined) {
+        sendServiceResult(res, 502, { error: result.error });
+        return;
+      }
+      sendServiceResult(res, 201, {
+        id: result.id,
+        total: result.total,
         scheduled: false,
-        sent: outcome === 'sent',
-        queued: outcome === 'skipped',
+        sent: result.sentNow === 1,
+        queued: result.queued === 1,
       });
     } catch (err) {
-      console.error('[admin/user-groups/:id/send-email]', err);
-      res.status(500).json({ error: 'Failed to send the group email.' });
+      handleServiceError(res, err, 'admin/user-groups/:id/send-email', 'Failed to send the group email.');
     }
   },
 );
@@ -2761,86 +2000,12 @@ router.get(
   requireAdminAuth,
   requirePermission(Permission.EmailUsers),
   async (req: Request, res: Response) => {
-    const { id } = req.params as { id: string };
-    if (!Types.ObjectId.isValid(id)) {
-      res.status(400).json({ error: 'Invalid group id.' });
-      return;
-    }
-
     try {
-      const rows = await ScheduledEmail.aggregate([
-        { $match: { userGroup: new Types.ObjectId(id) } },
-        {
-          $group: {
-            _id: { $ifNull: ['$batchId', '$_id'] },
-            separate: { $max: { $cond: [{ $ifNull: ['$batchId', false] }, true, false] } },
-            title: { $first: { $ifNull: ['$batchTitle', '$title'] } },
-            addressing: { $first: '$addressing' },
-            recipientCount: { $sum: { $cond: [{ $isArray: '$recipients' }, { $size: '$recipients' }, 1] } },
-            emails: { $sum: 1 },
-            sent: { $sum: { $cond: [{ $eq: ['$status', ScheduledEmailStatus.Sent] }, 1, 0] } },
-            pending: { $sum: { $cond: [{ $eq: ['$status', ScheduledEmailStatus.Pending] }, 1, 0] } },
-            failed: { $sum: { $cond: [{ $eq: ['$status', ScheduledEmailStatus.Failed] }, 1, 0] } },
-            cancelled: { $sum: { $cond: [{ $eq: ['$status', ScheduledEmailStatus.Cancelled] }, 1, 0] } },
-            scheduledAt: { $min: '$scheduledAt' },
-            lastSentAt: { $max: '$sentAt' },
-            createdAt: { $min: '$createdAt' },
-            createdBy: { $first: '$createdBy' },
-            lastError: { $max: '$lastError' },
-            replyable: {
-              $max: {
-                $cond: [
-                  { $and: [{ $eq: ['$status', ScheduledEmailStatus.Sent] }, { $ifNull: ['$messageId', false] }] },
-                  true,
-                  false,
-                ],
-              },
-            },
-            isReply: { $max: { $cond: [{ $ifNull: ['$replyTo', false] }, true, false] } },
-            missingThread: {
-              $sum: {
-                $cond: [
-                  { $and: [{ $eq: ['$status', ScheduledEmailStatus.Sent] }, { $not: [{ $ifNull: ['$messageId', false] }] }] },
-                  1,
-                  0,
-                ],
-              },
-            },
-            attachmentCount: { $max: { $size: { $ifNull: ['$attachments', []] } } },
-          },
-        },
-        { $sort: { createdAt: -1 } },
-        { $limit: 50 },
-      ]);
-
-      const creatorIds = [...new Set(rows.map((row) => row.createdBy && String(row.createdBy)).filter(Boolean))];
-      const creators = await User.find({ _id: { $in: creatorIds } }, { firstName: 1, lastName: 1 }).lean();
-      const creatorNames = new Map(creators.map((user) => [String(user._id), `${user.firstName} ${user.lastName}`.trim()]));
-
-      res.json(rows.map((row) => ({
-        id: String(row._id),
-        kind: row.separate ? 'separate' : 'combined',
-        title: row.title,
-        addressing: row.addressing ?? null,
-        recipients: row.recipientCount,
-        emails: row.emails,
-        sent: row.sent,
-        pending: row.pending,
-        failed: row.failed,
-        cancelled: row.cancelled,
-        scheduledAt: row.scheduledAt,
-        lastSentAt: row.lastSentAt ?? null,
-        createdAt: row.createdAt,
-        sentBy: row.createdBy ? creatorNames.get(String(row.createdBy)) ?? null : null,
-        lastError: row.lastError ?? null,
-        replyable: !!row.replyable,
-        isReply: !!row.isReply,
-        missingThread: row.missingThread ?? 0,
-        attachmentCount: row.attachmentCount ?? 0,
-      })));
+      const actor = await actorFromRequest(req);
+      const { id } = req.params as { id: string };
+      sendServiceResult(res, 200, await listEmailsForGroup(actor, id));
     } catch (err) {
-      console.error('[admin/user-groups/:id/emails]', err);
-      res.status(500).json({ error: 'Failed to fetch the group emails.' });
+      handleServiceError(res, err, 'admin/user-groups/:id/emails', 'Failed to fetch the group emails.');
     }
   },
 );
@@ -2850,32 +2015,12 @@ router.post(
   requireAdminAuth,
   requirePermission(Permission.EmailUsers),
   async (req: Request, res: Response) => {
-    const { id, entryId } = req.params as { id: string; entryId: string };
-    if (!Types.ObjectId.isValid(id) || !Types.ObjectId.isValid(entryId)) {
-      res.status(400).json({ error: 'Invalid id.' });
-      return;
-    }
-
     try {
-      const records = await ScheduledEmail.find({
-        userGroup: id,
-        status: ScheduledEmailStatus.Sent,
-        $or: [{ batchId: entryId }, { _id: entryId }],
-      });
-      if (!records.length) {
-        res.status(404).json({ error: 'No sent email found to enable replies for.' });
-        return;
-      }
-
-      const result = await recoverMessageIds(records);
-      res.json({ ...result, mailbox: sentMailboxAccount() });
+      const actor = await actorFromRequest(req);
+      const { id, entryId } = req.params as { id: string; entryId: string };
+      sendServiceResult(res, 200, await recoverForGroup(actor, id, entryId));
     } catch (err) {
-      if (err instanceof MailboxAccessError) {
-        res.status(502).json({ error: `${err.message}. Check that IMAP is enabled for this account.`, reason: 'mailbox_unavailable' });
-        return;
-      }
-      console.error('[admin/user-groups/:id/emails/:entryId/recover]', err);
-      res.status(500).json({ error: 'Failed to enable replies for that email.' });
+      handleServiceError(res, err, 'admin/user-groups/:id/emails/:entryId/recover', 'Failed to enable replies for that email.');
     }
   },
 );
@@ -2885,42 +2030,12 @@ router.post(
   requireAdminAuth,
   requirePermission(Permission.EmailUsers),
   async (req: Request, res: Response) => {
-    const { id, emailId } = req.params as { id: string; emailId: string };
-    if (!Types.ObjectId.isValid(id) || !Types.ObjectId.isValid(emailId)) {
-      res.status(400).json({ error: 'Invalid id.' });
-      return;
-    }
-
     try {
-      const email = await ScheduledEmail.findOne({ _id: emailId, userGroup: id, recipients: { $exists: true } });
-      if (!email) {
-        res.status(404).json({ error: 'Email not found.' });
-        return;
-      }
-
-      if (email.status !== ScheduledEmailStatus.Pending) {
-        res.status(409).json({
-          error: email.status === ScheduledEmailStatus.Sent
-            ? 'That email has already been sent.'
-            : `That email is ${email.status} and cannot be cancelled.`,
-        });
-        return;
-      }
-
-      const updated = await ScheduledEmail.updateOne(
-        { _id: email._id, status: ScheduledEmailStatus.Pending, ...notLockedFilter(new Date()) },
-        { status: ScheduledEmailStatus.Cancelled, cancelledAt: new Date(), cancelledBy: req.admin!._id as Types.ObjectId },
-      );
-
-      if (!updated.modifiedCount) {
-        res.status(409).json({ error: 'That email is being sent right now and can no longer be cancelled.' });
-        return;
-      }
-
-      res.json({ id: emailId, cancelled: true });
+      const actor = await actorFromRequest(req);
+      const { id, emailId } = req.params as { id: string; emailId: string };
+      sendServiceResult(res, 200, await cancelForGroup(actor, id, emailId));
     } catch (err) {
-      console.error('[admin/user-groups/:id/emails/:emailId/cancel]', err);
-      res.status(500).json({ error: 'Failed to cancel the email.' });
+      handleServiceError(res, err, 'admin/user-groups/:id/emails/:emailId/cancel', 'Failed to cancel the email.');
     }
   },
 );

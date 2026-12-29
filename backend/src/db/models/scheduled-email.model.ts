@@ -13,6 +13,8 @@ export enum CombinedAddressing {
   Bcc = 'bcc',
 }
 
+export type ScheduledEmailCreatedVia = 'dashboard' | 'ai';
+
 export interface IScheduledEmail extends Document {
   user?: Types.ObjectId | IUser;
   recipients?: Array<Types.ObjectId | IUser>;
@@ -42,6 +44,8 @@ export interface IScheduledEmail extends Document {
   batchId?: Types.ObjectId;
   lockedUntil?: Date;
   createdBy?: Types.ObjectId;
+  createdVia?: ScheduledEmailCreatedVia;
+  mcpClientName?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -82,6 +86,8 @@ const ScheduledEmailSchema = new Schema<IScheduledEmail>(
     batchId: { type: Schema.Types.ObjectId, index: true },
     lockedUntil: { type: Date },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    createdVia: { type: String, enum: ['dashboard', 'ai'] },
+    mcpClientName: { type: String, trim: true },
   },
   { timestamps: true },
 );

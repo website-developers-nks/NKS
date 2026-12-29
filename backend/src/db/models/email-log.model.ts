@@ -44,6 +44,8 @@ export interface IEmailLog extends Document {
   createdBy?: Types.ObjectId;
   batchId?: Types.ObjectId;
   userGroup?: Types.ObjectId;
+  via?: 'ai';
+  mcpClientName?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -87,6 +89,8 @@ const EmailLogSchema = new Schema<IEmailLog>(
     createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
     batchId: { type: Schema.Types.ObjectId, index: true },
     userGroup: { type: Schema.Types.ObjectId, ref: 'UserGroup', index: true },
+    via: { type: String, enum: ['ai'] },
+    mcpClientName: { type: String, trim: true },
   },
   { timestamps: true },
 );
