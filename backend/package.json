@@ -9,7 +9,7 @@
     "start": "node dist/src/server.js",
     "typecheck": "tsc --noEmit",
     "vercel-build": "tsc",
-    "test": "node --import tsx --test \"test/**/*.test.ts\""
+    "test": "node --import tsx --test --test-timeout=120000 --test-force-exit \"test/**/*.test.ts\""
   },
   "keywords": [],
   "author": "",
