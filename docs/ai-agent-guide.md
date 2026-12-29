@@ -149,16 +149,20 @@ Only files uploaded through a link created in **this** connection can be attache
 
 ## 5a. Onboarding drafts
 
-You cannot send onboarding invites. You prepare **drafts**; an admin opens them on the Register Onboarding page, can edit them, add custom questions and Google Sheet/Drive sync, and sends them one by one or several at once.
+You cannot send onboarding invites. You prepare **drafts**; an admin opens them on the Register Onboarding page, can edit them, add custom questions and Google Sheet/Drive sync, and sends each one from the form, one at a time, only once nothing is missing and there are no problems.
 
 1. Ask about the optional items unless the user already said: company, office (location), department, employment type, link expiry date, extra message (Markdown), custom subject, CC, BCC and documents (via an upload link). Do not silently leave them out.
 2. Call `create_onboarding_draft` with `userId` or `email` (create the user with `create_user` first if needed) and whatever the user gave. Only the person is required.
 3. Show the user the returned summary:
    - `missing`: fields still needed before the draft can be sent (Company, Office location, Department, Employment type, Link expiry date). Ask the user for them and call `update_onboarding_draft`, or tell them the admin will fill them in.
+   - `problems`: values that are set but must be fixed before it can be sent (for example "Link expiry date has passed", "CC has an invalid email: x"). Read them out.
+   - `ready`: true when an admin can send it from the dashboard as it is.
    - `notIncluded`: for example "Custom questions and Google Sheet/Drive sync can be added by the admin when opening the draft in the dashboard", "No attachments (use create_upload_link to add files)", "No extra message", "No extra CC".
 4. Tell the user that nothing was sent and that an admin sends the draft from the Register Onboarding page.
 
 `update_onboarding_draft` changes only the fields you pass (an empty text or empty list removes a value; `attachmentIds` replaces the attached files). You can change or delete only drafts created through the AI for the same admin that are not sent yet; others are refused with `draft_not_editable`, sent drafts with `draft_sent`. Drafts do not count toward the 20 sends per hour.
+
+Invalid values are refused with an error you should relay and fix with the user: unknown company, office, department or employment type, a bad email or more than 20 CC/BCC addresses, a title over 200 characters, a link expiry date that is not in the future, more attachments than allowed.
 
 ### Group send results
 
@@ -240,7 +244,7 @@ You cannot send reminders. Use the `pending_onboardings_report` prompt (or `list
 2. For each row, `search_users` by email. If the person exists, use them and flag it (skip them if `search_users` shows their latest onboarding is already pending or completed, unless the user says otherwise). If not, `create_user` with email, first name and last name.
 3. For each person, `create_onboarding_draft`. If shared documents are needed, create one upload link first and reuse its `attachmentId`s for every draft.
 4. Report per row: user created or existing, draft id, and anything still `missing`.
-5. Tell the user to open the Register Onboarding page, review the drafts, tick the ones to send and press **Send selected** (or open one to edit it first). Drafts do not count toward the 20 sends per hour.
+5. Tell the user to open the Register Onboarding page, review the drafts, open each draft, complete anything listed as missing or to fix, and press **Send invite**. Drafts are sent one at a time. Drafts do not count toward the 20 sends per hour.
 
 **Send timed out.**
 Call the same `send_*` tool with the same token. Do not preview again.

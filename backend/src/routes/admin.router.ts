@@ -100,7 +100,6 @@ import {
   getDraft,
   listDrafts,
   sendDraft,
-  sendDrafts,
   updateDraft,
 } from '../services/admin/onboarding-drafts.service';
 import {
@@ -359,15 +358,6 @@ router.get('/onboarding-drafts', ...manageOnboardings, async (req: Request, res:
     sendServiceResult(res, 200, await listDrafts(actor, { status: query.status, cursor: query.cursor, limit: query.limit }));
   } catch (err) {
     handleServiceError(res, err, 'admin/onboarding-drafts', 'Failed to load drafts.');
-  }
-});
-
-router.post('/onboarding-drafts/send', ...manageOnboardings, async (req: Request, res: Response) => {
-  try {
-    const actor = await actorFromRequest(req);
-    sendServiceResult(res, 200, await sendDrafts(actor, (req.body as { ids?: unknown }).ids));
-  } catch (err) {
-    handleServiceError(res, err, 'admin/onboarding-drafts/send', 'Failed to send drafts.');
   }
 });
 

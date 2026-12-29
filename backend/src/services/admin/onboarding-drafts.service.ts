@@ -17,13 +17,15 @@ import { aiAttachmentFiles, uniqueIds } from './ai-attachments.service';
 import { InviteNotSentError, executeOnboardingInvite, prepareOnboardingInviteWithAttachments } from './onboarding.service';
 import { afterCursorFilter, decodeCursor, encodeCursor } from './pagination';
 
-export const MAX_DRAFT_BATCH = 50;
-export const DRAFT_BATCH_BUDGET_MS = 20_000;
 export const MAX_DRAFT_ADDRESSES = 20;
 const DEFAULT_LIST_LIMIT = 50;
 const MAX_LIST_LIMIT = 100;
 const MAX_TITLE = 200;
 const MAX_CONTENT = 50_000;
+const MIN_TTL_SECONDS = 60;
+const MAX_TTL_SECONDS = 23 * 3600 + 59 * 60;
+const TTL_PROBLEM = 'Session length must be between 00:01 and 23:59 (HH:MM)';
+const EXPIRY_PASSED = 'Link expiry date has passed';
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const SEND_INTERRUPTED_AFTER_MS = 2 * 60_000;
 export const SEND_INTERRUPTED_MESSAGE = 'Sending was interrupted; check the onboardings list before sending again.';
@@ -94,30 +96,12 @@ export interface DraftView {
   sentAt: Date | null;
   sentBy: DraftPerson | null;
   missing: string[];
+  problems: string[];
+  ready: boolean;
   needsAttention: boolean;
   attention: string | null;
   createdAt: Date;
   updatedAt: Date;
-}
-
-export interface DraftSendResult {
-  id: string;
-  status: 'sent' | 'failed' | 'not_reached';
-  person?: DraftPerson | null;
-  onboardingId?: string;
-  error?: string;
-}
-
-export interface DraftBatchResult {
-  results: DraftSendResult[];
-  sent: number;
-  failed: number;
-  notReached: number;
-}
-
-export interface DraftBatchOptions {
-  budgetMs?: number;
-  now?: () => number;
 }
 
 const DASHBOARD_ONLY_KEYS = ['extraFields', 'sheetId', 'driveId', 'extraContent', 'ttl'] as const;
@@ -151,10 +135,21 @@ function enumOrUndefined<T extends string>(value: unknown, allowed: readonly T[]
 function addressList(value: unknown, label: string): string[] {
   if (blank(value)) return [];
   const list = (Array.isArray(value) ? value : String(value).split(/[,;]+/)).map((entry) => String(entry).trim()).filter(Boolean);
-  if (list.length > MAX_DRAFT_ADDRESSES) throw new ServiceError(400, `${label} can have at most ${MAX_DRAFT_ADDRESSES} addresses.`, 'invalid_input');
-  const bad = list.find((entry) => entry.length > 254 || !EMAIL_PATTERN.test(entry));
-  if (bad) throw new ServiceError(400, `${label} has an invalid email address: ${bad}`, 'invalid_input');
-  return [...new Set(list)];
+  const problem = addressProblem(list, label);
+  if (problem) throw new ServiceError(400, `${problem}.`, 'invalid_input');
+  const seen = new Set<string>();
+  return list.filter((entry) => {
+    const key = entry.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function addressProblem(list: string[], label: string): string | undefined {
+  if (list.length > MAX_DRAFT_ADDRESSES) return `${label} has more than ${MAX_DRAFT_ADDRESSES} addresses`;
+  const bad = list.find((entry) => typeof entry !== 'string' || entry.length > 254 || !EMAIL_PATTERN.test(entry));
+  return bad === undefined ? undefined : `${label} has an invalid email: ${bad}`;
 }
 
 function textOrUndefined(value: unknown, max: number, label: string): string | undefined {
@@ -164,19 +159,23 @@ function textOrUndefined(value: unknown, max: number, label: string): string | u
   return value;
 }
 
-function dateOrUndefined(value: unknown): Date | undefined {
+function dateOrUndefined(value: unknown, stored: Date | undefined): Date | undefined {
   if (blank(value)) return undefined;
   const date = new Date(String(value));
-  if (Number.isNaN(date.getTime())) throw new ServiceError(400, 'expirationDate must be a valid date.', 'invalid_input');
+  if (Number.isNaN(date.getTime())) throw new ServiceError(400, 'Link expiry date must be a valid date.', 'invalid_input');
+  const unchanged = stored && new Date(stored).getTime() === date.getTime();
+  if (!unchanged && date.getTime() <= Date.now()) throw new ServiceError(400, 'Link expiry date must be in the future.', 'invalid_input');
   return date;
+}
+
+function validTtl(value: unknown): boolean {
+  return typeof value === 'number' && Number.isInteger(value) && value % 60 === 0 && value >= MIN_TTL_SECONDS && value <= MAX_TTL_SECONDS;
 }
 
 function ttlOrUndefined(value: unknown): number | undefined {
   if (blank(value)) return undefined;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-    throw new ServiceError(400, 'ttl must be a positive number of seconds.', 'invalid_input');
-  }
-  return Math.trunc(value);
+  if (!validTtl(value)) throw new ServiceError(400, `${TTL_PROBLEM}.`, 'invalid_input');
+  return value as number;
 }
 
 async function configOrUndefined(value: unknown, kind: 'sheet' | 'drive'): Promise<Types.ObjectId | undefined> {
@@ -266,7 +265,8 @@ type DraftFields = Partial<
   >
 >;
 
-async function fieldsFrom(actor: AdminActor, input: DraftInput, mode: DraftUpdateMode, kept: string[]): Promise<{ set: DraftFields; unset: string[] }> {
+async function fieldsFrom(actor: AdminActor, input: DraftInput, mode: DraftUpdateMode, current?: IOnboardingDraft): Promise<{ set: DraftFields; unset: string[] }> {
+  const kept = (current?.attachments ?? []).map(String);
   const set: Record<string, unknown> = {};
   const unset: string[] = [];
   const apply = (key: string, value: unknown) => {
@@ -280,7 +280,7 @@ async function fieldsFrom(actor: AdminActor, input: DraftInput, mode: DraftUpdat
   if (want('location')) apply('location', enumOrUndefined(input.location, Object.values(OfficeLocation), 'location'));
   if (want('department')) apply('department', enumOrUndefined(input.department, Object.values(Department), 'department'));
   if (want('employmentType')) apply('employmentType', enumOrUndefined(input.employmentType, Object.values(EmploymentType), 'employment type'));
-  if (want('expirationDate')) apply('expirationDate', dateOrUndefined(input.expirationDate));
+  if (want('expirationDate')) apply('expirationDate', dateOrUndefined(input.expirationDate, current?.expirationDate));
   if (want('ttl')) apply('ttl', ttlOrUndefined(input.ttl));
   if (want('title')) apply('title', textOrUndefined(input.title, MAX_TITLE, 'title')?.trim());
   if (want('extraContent')) apply('extraContent', safeHtml(textOrUndefined(input.extraContent, MAX_CONTENT, 'extraContent')));
@@ -294,15 +294,88 @@ async function fieldsFrom(actor: AdminActor, input: DraftInput, mode: DraftUpdat
   return { set: set as DraftFields, unset };
 }
 
-export function draftMissing(draft: Pick<IOnboardingDraft, 'company' | 'location' | 'department' | 'employmentType' | 'expirationDate'>, now = Date.now()): string[] {
+type ReadinessFields = Pick<
+  IOnboardingDraft,
+  | 'user'
+  | 'company'
+  | 'location'
+  | 'department'
+  | 'employmentType'
+  | 'expirationDate'
+  | 'ttl'
+  | 'title'
+  | 'extraContent'
+  | 'extraContentMarkdown'
+  | 'cc'
+  | 'bcc'
+  | 'attachments'
+  | 'extraFields'
+  | 'sheetId'
+  | 'driveId'
+>;
+
+export interface ReadinessLookups {
+  person: { exists: boolean; isAdmin: boolean };
+  foundAttachments: number;
+  sheetExists: boolean;
+  driveExists: boolean;
+}
+
+export interface DraftReadiness {
+  missing: string[];
+  problems: string[];
+}
+
+function enumProblem(value: unknown, allowed: readonly string[], label: string): string | undefined {
+  return value && !allowed.includes(String(value)) ? `${label} has an unknown value: ${String(value)}` : undefined;
+}
+
+export function draftReadiness(draft: ReadinessFields, lookups: ReadinessLookups, now = Date.now()): DraftReadiness {
   const missing: string[] = [];
+  const problems: string[] = [];
+  const problem = (entry: string | undefined) => {
+    if (entry) problems.push(entry);
+  };
   if (!draft.company) missing.push('Company');
   if (!draft.location) missing.push('Office location');
   if (!draft.department) missing.push('Department');
   if (!draft.employmentType) missing.push('Employment type');
   if (!draft.expirationDate) missing.push('Link expiry date');
-  else if (new Date(draft.expirationDate).getTime() <= now) missing.push('Link expiry date (the saved date has passed)');
-  return missing;
+
+  if (!lookups.person.exists) problem('The person this draft is for no longer exists');
+  else if (lookups.person.isAdmin) problem('The person is an admin; onboardings are only for new joiners');
+  problem(enumProblem(draft.company, Object.values(Company), 'Company'));
+  problem(enumProblem(draft.location, Object.values(OfficeLocation), 'Office location'));
+  problem(enumProblem(draft.department, Object.values(Department), 'Department'));
+  problem(enumProblem(draft.employmentType, Object.values(EmploymentType), 'Employment type'));
+  if (draft.expirationDate) {
+    const expires = new Date(draft.expirationDate).getTime();
+    if (Number.isNaN(expires)) problem('Link expiry date is not a valid date');
+    else if (expires <= now) problem(EXPIRY_PASSED);
+  }
+  if (draft.ttl !== undefined && draft.ttl !== null && !validTtl(draft.ttl)) problem(TTL_PROBLEM);
+  if (draft.title && draft.title.length > MAX_TITLE) problem(`Title is longer than ${MAX_TITLE} characters`);
+  const message = draft.extraContentMarkdown ?? '';
+  const html = draft.extraContent ?? '';
+  if (message.length > MAX_CONTENT || html.length > MAX_CONTENT) problem(`Extra message is longer than ${MAX_CONTENT} characters`);
+  problem(addressProblem(draft.cc ?? [], 'CC'));
+  problem(addressProblem(draft.bcc ?? [], 'BCC'));
+  const attached = (draft.attachments ?? []).length;
+  if (attached > MAX_ADMIN_ATTACHMENTS_PER_EMAIL) problem(`More than ${MAX_ADMIN_ATTACHMENTS_PER_EMAIL} attachments`);
+  const gone = attached - lookups.foundAttachments;
+  if (gone > 0) {
+    problem(`${gone} ${gone === 1 ? 'attachment is' : 'attachments are'} no longer available; open the draft, save it and attach the file again`);
+  }
+  if (draft.extraFields !== undefined && draft.extraFields !== null) {
+    try {
+      normalizeExtraFields(draft.extraFields);
+    } catch (err) {
+      problem(`Custom questions: ${(err as Error).message}`);
+    }
+  }
+  if (draft.sheetId && !lookups.sheetExists) problem('The Google Sheet chosen for this draft is no longer set up');
+  if (draft.driveId && !lookups.driveExists) problem('The Drive sync chosen for this draft is no longer set up');
+  return { missing, problems };
 }
 
 function sendInterrupted(doc: Pick<IOnboardingDraft, 'status' | 'sentOnboardingId' | 'sentAt'>, now = Date.now()): boolean {
@@ -311,9 +384,14 @@ function sendInterrupted(doc: Pick<IOnboardingDraft, 'status' | 'sentOnboardingI
 }
 
 function missingMessage(missing: string[]): string {
-  if (missing.length === 1) return missing[0].includes('passed') ? 'The link expiry date has passed.' : `${missing[0]} is missing.`;
+  if (!missing.length) return '';
+  if (missing.length === 1) return `${missing[0]} is missing.`;
   const list = `${missing.slice(0, -1).join(', ')} and ${missing[missing.length - 1]}`;
   return `${list} are missing.`;
+}
+
+function readinessMessage({ missing, problems }: DraftReadiness): string {
+  return [missingMessage(missing), ...problems.map((entry) => `${entry}.`)].filter(Boolean).join(' ');
 }
 
 function personOf(user: unknown): DraftPerson | null {
@@ -323,10 +401,11 @@ function personOf(user: unknown): DraftPerson | null {
 }
 
 const PERSON_FIELDS = 'firstName lastName email';
+const DRAFT_PERSON_FIELDS = 'firstName lastName email isAdmin';
 
 async function loadView(id: Types.ObjectId | string): Promise<DraftView> {
   const doc = await OnboardingDraft.findById(id)
-    .populate('user', PERSON_FIELDS)
+    .populate('user', DRAFT_PERSON_FIELDS)
     .populate('createdBy', PERSON_FIELDS)
     .populate('updatedBy', PERSON_FIELDS)
     .populate('sentBy', PERSON_FIELDS)
@@ -336,13 +415,38 @@ async function loadView(id: Types.ObjectId | string): Promise<DraftView> {
   return view;
 }
 
+async function existingIds(model: typeof SheetConfig | typeof DriveConfig, ids: string[]): Promise<Set<string>> {
+  if (!ids.length) return new Set();
+  const found = await (model as typeof SheetConfig).find({ _id: { $in: ids } }, { _id: 1 }).lean();
+  return new Set(found.map((entry) => String(entry._id)));
+}
+
+function personLookup(user: unknown): ReadinessLookups['person'] {
+  if (!user || typeof user !== 'object' || !('email' in user)) return { exists: false, isAdmin: false };
+  return { exists: true, isAdmin: (user as IUser).isAdmin === true };
+}
+
 async function viewsOf(docs: IOnboardingDraft[]): Promise<DraftView[]> {
   const ids = [...new Set(docs.flatMap((doc) => (doc.attachments ?? []).map(String)))];
-  const files = ids.length
-    ? await AdminAttachment.find({ _id: { $in: ids } }, { originalName: 1, mimeType: 1, sizeBytes: 1 }).lean()
-    : [];
+  const waiting = docs.filter((doc) => doc.status === 'draft');
+  const [files, sheets, drives] = await Promise.all([
+    ids.length ? AdminAttachment.find({ _id: { $in: ids } }, { originalName: 1, mimeType: 1, sizeBytes: 1 }).lean() : Promise.resolve([]),
+    existingIds(SheetConfig, [...new Set(waiting.filter((doc) => doc.sheetId).map((doc) => String(doc.sheetId)))]),
+    existingIds(DriveConfig, [...new Set(waiting.filter((doc) => doc.driveId).map((doc) => String(doc.driveId)))]),
+  ]);
   const fileById = new Map(files.map((file) => [String(file._id), file]));
-  return docs.map((doc) => ({
+  return docs.map((doc) => {
+    const readiness: DraftReadiness =
+      doc.status === 'draft'
+        ? draftReadiness(doc, {
+            person: personLookup(doc.user),
+            foundAttachments: (doc.attachments ?? []).filter((attachmentId) => fileById.has(String(attachmentId))).length,
+            sheetExists: !doc.sheetId || sheets.has(String(doc.sheetId)),
+            driveExists: !doc.driveId || drives.has(String(doc.driveId)),
+          })
+        : { missing: [], problems: [] };
+    const interrupted = sendInterrupted(doc);
+    return {
     id: String(doc._id),
     status: doc.status,
     person: personOf(doc.user),
@@ -371,12 +475,15 @@ async function viewsOf(docs: IOnboardingDraft[]): Promise<DraftView[]> {
     sentOnboardingId: doc.sentOnboardingId ? String(doc.sentOnboardingId) : null,
     sentAt: doc.sentAt ?? null,
     sentBy: personOf(doc.sentBy),
-    missing: doc.status === 'draft' ? draftMissing(doc) : [],
-    needsAttention: sendInterrupted(doc),
-    attention: sendInterrupted(doc) ? SEND_INTERRUPTED_MESSAGE : null,
+    missing: readiness.missing,
+    problems: readiness.problems,
+    ready: doc.status === 'draft' && !readiness.missing.length && !readiness.problems.length,
+    needsAttention: interrupted,
+    attention: interrupted ? SEND_INTERRUPTED_MESSAGE : null,
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
-  }));
+    };
+  });
 }
 
 function draftLabel(view: DraftView): string {
@@ -416,7 +523,7 @@ async function loadEditable(actor: AdminActor, id: string): Promise<IOnboardingD
 export async function createDraft(actor: AdminActor, input: DraftInput): Promise<DraftView> {
   assertPermission(actor, ...MANAGE);
   refuseDashboardOnly(actor, input);
-  const { set } = await fieldsFrom(actor, input, 'replace', []);
+  const { set } = await fieldsFrom(actor, input, 'replace');
   const via = actor.via;
   const doc = await OnboardingDraft.create({
     ...set,
@@ -436,7 +543,7 @@ export async function updateDraft(actor: AdminActor, id: string, input: DraftInp
   assertPermission(actor, ...MANAGE);
   refuseDashboardOnly(actor, input);
   const draft = await loadEditable(actor, id);
-  const { set, unset } = await fieldsFrom(actor, input, mode, (draft.attachments ?? []).map(String));
+  const { set, unset } = await fieldsFrom(actor, input, mode, draft);
   const update: Record<string, unknown> = { $set: { ...set, updatedBy: actor.admin._id } };
   if (unset.length) update.$unset = Object.fromEntries(unset.map((key) => [key, 1]));
   const saved = await OnboardingDraft.findOneAndUpdate({ _id: draft._id, status: 'draft' }, update, { new: true });
@@ -491,7 +598,7 @@ export async function listDrafts(
   const [total, docs] = await Promise.all([
     OnboardingDraft.countDocuments(filter),
     OnboardingDraft.find(pageFilter)
-      .populate('user', PERSON_FIELDS)
+      .populate('user', DRAFT_PERSON_FIELDS)
       .populate('createdBy', PERSON_FIELDS)
       .populate('updatedBy', PERSON_FIELDS)
       .populate('sentBy', PERSON_FIELDS)
@@ -514,8 +621,12 @@ export async function sendDraft(actor: AdminActor, id: string): Promise<{ id: st
   const draft = await OnboardingDraft.findById(id);
   if (!draft) throw draftNotFound();
   if (draft.status !== 'draft') throw draftSent();
-  const missing = draftMissing(draft);
-  if (missing.length) throw new ServiceError(400, missingMessage(missing), 'draft_incomplete', { missing });
+  const view = await loadView(draft._id as Types.ObjectId);
+  if (view.status !== 'draft') throw draftSent();
+  if (!view.ready) {
+    const readiness = { missing: view.missing, problems: view.problems };
+    throw new ServiceError(400, readinessMessage(readiness), 'draft_incomplete', readiness);
+  }
 
   const markdown = draft.extraContent ? undefined : draft.extraContentMarkdown;
   const prepared = await prepareOnboardingInviteWithAttachments(
@@ -609,45 +720,4 @@ async function recordSent(draftId: Types.ObjectId, onboardingId: string): Promis
     console.error('[onboarding-drafts] invite sent but the onboarding id could not be saved on the draft', err);
     return false;
   }
-}
-
-async function personOfDraft(id: string): Promise<DraftPerson | null> {
-  if (!Types.ObjectId.isValid(id)) return null;
-  const doc = await OnboardingDraft.findById(id, { user: 1 }).populate('user', PERSON_FIELDS).lean();
-  return doc ? personOf(doc.user) : null;
-}
-
-export async function sendDrafts(actor: AdminActor, ids: unknown, options: DraftBatchOptions = {}): Promise<DraftBatchResult> {
-  assertPermission(actor, ...MANAGE);
-  if (!Array.isArray(ids) || !ids.length) throw new ServiceError(400, 'Choose at least one draft to send.', 'invalid_input');
-  const unique = [...new Set(ids.map(String))];
-  if (unique.length > MAX_DRAFT_BATCH) throw new ServiceError(400, `Send at most ${MAX_DRAFT_BATCH} drafts at a time.`, 'invalid_input');
-  const now = options.now ?? Date.now;
-  const budget = options.budgetMs ?? DRAFT_BATCH_BUDGET_MS;
-  const started = now();
-  const results: DraftSendResult[] = [];
-  for (const id of unique) {
-    if (now() - started >= budget) {
-      results.push({ id, status: 'not_reached', person: await personOfDraft(id) });
-      continue;
-    }
-    try {
-      const sent = await sendDraft(actor, id);
-      results.push({ id, status: 'sent', person: sent.person ?? (await personOfDraft(id).catch(() => null)), onboardingId: sent.onboardingId });
-    } catch (err) {
-      if (err instanceof DraftInviteSentError) {
-        results.push({ id, status: 'sent', person: await personOfDraft(id).catch(() => null), onboardingId: err.onboardingId, error: err.message });
-        continue;
-      }
-      const message = err instanceof ServiceError ? err.message : 'The invite could not be sent.';
-      if (!(err instanceof ServiceError)) console.error('[onboarding-drafts] send failed', err);
-      results.push({ id, status: 'failed', person: await personOfDraft(id), error: message });
-    }
-  }
-  return {
-    results,
-    sent: results.filter((entry) => entry.status === 'sent').length,
-    failed: results.filter((entry) => entry.status === 'failed').length,
-    notReached: results.filter((entry) => entry.status === 'not_reached').length,
-  };
 }

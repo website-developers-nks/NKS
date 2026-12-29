@@ -26,10 +26,10 @@
       href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap">
   </noscript>
 
-  <link rel="stylesheet" href="css/styles.css?v=1798559456">
-  <link rel="stylesheet" href="css/accessibility.css?v=1798559456">
+  <link rel="stylesheet" href="css/styles.css?v=1798559457">
+  <link rel="stylesheet" href="css/accessibility.css?v=1798559457">
 
-  <link rel="stylesheet" href="css/admin.css?v=1798559456">
+  <link rel="stylesheet" href="css/admin.css?v=1798559457">
 </head>
 
 <body>
@@ -114,17 +114,14 @@
           <div class="ro-drafts-head">
             <div>
               <h3 class="ro-drafts-title" id="ro-drafts-title" tabindex="-1">Drafts</h3>
-              <p class="markdown-hint">Onboardings saved for later by you, another admin or an AI app. Open one to check and send it, or tick several and send them together.</p>
+              <p class="markdown-hint">Onboardings saved for later by you, another admin or an AI app. Open one to complete and check it, then send it from the form with Send invite. Drafts that need completing list what is missing or must be fixed.</p>
             </div>
-            <button type="button" class="form-submit ro-drafts-send" id="ro-drafts-send" aria-describedby="ro-drafts-limit" disabled>Send selected</button>
           </div>
-          <p class="ro-drafts-limit" id="ro-drafts-limit" role="status" hidden></p>
           <div class="ai-apps-table-wrap">
             <table class="ai-apps-table ro-drafts-table" id="ro-drafts-table" hidden>
               <caption class="sr-only">Onboarding drafts waiting to be sent</caption>
               <thead>
                 <tr>
-                  <th scope="col"><span class="sr-only">Select</span></th>
                   <th scope="col">Person</th>
                   <th scope="col">Company</th>
                   <th scope="col">Prepared by</th>
@@ -139,7 +136,6 @@
           </div>
           <p class="onboardings-message" id="ro-drafts-message">Loading drafts…</p>
           <button type="button" class="markdown-preview-btn ro-drafts-more" id="ro-drafts-more" hidden>Load more drafts</button>
-          <div class="ro-drafts-results" id="ro-drafts-results" role="status" aria-live="polite" tabindex="-1"></div>
         </section>
 
         <div class="ro-draft-banner" id="ro-draft-banner" tabindex="-1" hidden>
@@ -536,7 +532,6 @@
     <div class="admin-modal-dialog admin-confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="ro-confirm-title" aria-describedby="ro-confirm-message">
       <h3 id="ro-confirm-title">Are you sure?</h3>
       <p class="body-text" id="ro-confirm-message"></p>
-      <ul class="ro-confirm-list" id="ro-confirm-list" hidden></ul>
       <div class="admin-confirm-actions">
         <button type="button" class="btn-secondary" id="ro-confirm-cancel" data-confirm-cancel>Cancel</button>
         <button type="button" class="form-submit admin-confirm-ok" id="ro-confirm-ok">Confirm</button>
@@ -546,13 +541,13 @@
 
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
-  <script src="js/vendor/three.min.js?v=1798559456"></script>
-  <script src="js/vendor/marked.js?v=1798559456"></script>
-  <script src="js/markdown-email.js?v=1798559456"></script>
-  <script src="js/bundle-b.js?v=1798559456"></script>
-  <script src="js/modal-expand.js?v=1798559456"></script>
-  <script src="js/modal-a11y.js?v=1798559456"></script>
-  <script src="js/register-onboarding.js?v=1798559456"></script>
+  <script src="js/vendor/three.min.js?v=1798559457"></script>
+  <script src="js/vendor/marked.js?v=1798559457"></script>
+  <script src="js/markdown-email.js?v=1798559457"></script>
+  <script src="js/bundle-b.js?v=1798559457"></script>
+  <script src="js/modal-expand.js?v=1798559457"></script>
+  <script src="js/modal-a11y.js?v=1798559457"></script>
+  <script src="js/register-onboarding.js?v=1798559457"></script>
 
 </body>
 

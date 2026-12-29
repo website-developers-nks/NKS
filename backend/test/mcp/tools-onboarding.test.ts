@@ -400,6 +400,82 @@ test('update and delete work only on the AI\'s own drafts for the same admin', a
   assert.equal(await OnboardingDraft.countDocuments({ _id: dashboardDraft._id }), 1);
 });
 
+test('draft tools refuse clearly invalid values with a message the AI can relay', async () => {
+  const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
+  const before = await OnboardingDraft.countDocuments({});
+  const pastDay = new Date(Date.now() - 2 * DAY).toISOString().slice(0, 10);
+  const past = await call(client, 'create_onboarding_draft', { userId: String(cara._id), expirationDate: pastDay });
+  assert.equal(past.isError, true);
+  assert.match(text(past), /Link expiry date must be in the future/);
+  const badDate = await call(client, 'create_onboarding_draft', { userId: String(cara._id), expirationDate: '2099-13-45' });
+  assert.equal(badDate.isError, true);
+  assert.match(text(badDate), /Link expiry date must be a valid date/);
+  for (const args of [
+    { cc: ['not-an-email'] },
+    { bcc: Array.from({ length: 21 }, (_, i) => `p${i}@x.com`) },
+    { company: 'acme' },
+    { location: 'mars' },
+    { department: 'sales' },
+    { employmentType: 'contractor' },
+    { title: 'x'.repeat(201) },
+    { attachmentIds: Array.from({ length: 11 }, () => String(new Types.ObjectId())) },
+  ]) {
+    const refused = await call(client, 'create_onboarding_draft', { userId: String(cara._id), ...args });
+    assert.equal(refused.isError, true, JSON.stringify(args));
+  }
+  assert.equal(await OnboardingDraft.countDocuments({}), before);
+
+  const mine = (await ok(client, 'create_onboarding_draft', { userId: String(cara._id) })).draft;
+  const pastUpdate = await call(client, 'update_onboarding_draft', { draftId: mine.id, expirationDate: pastDay });
+  assert.equal(pastUpdate.isError, true);
+  assert.match(text(pastUpdate), /Link expiry date must be in the future/);
+  await OnboardingDraft.deleteOne({ _id: mine.id });
+});
+
+test('draft tools report problems and readiness so the AI can say what to fix before the admin sends it', async () => {
+  const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
+  const full = await call(client, 'create_onboarding_draft', {
+    userId: String(cara._id),
+    company: Company.NKSR,
+    location: OfficeLocation.Gurugram,
+    department: Department.Tech,
+    employmentType: EmploymentType.FullTime,
+    expirationDate: '2099-01-15',
+  });
+  const out = full.structuredContent as Structured;
+  assert.deepEqual(out.missing, []);
+  assert.deepEqual(out.problems, []);
+  assert.equal(out.ready, true);
+  assert.equal(out.draft.ready, true);
+  assert.match(text(full), /Ready to send: an admin can open it on the Register Onboarding page and send it/);
+
+  await OnboardingDraft.updateOne({ _id: out.draft.id }, { $set: { expirationDate: new Date(Date.now() - DAY) } });
+  const changed = await call(client, 'update_onboarding_draft', { draftId: out.draft.id, title: 'Welcome' });
+  const changedOut = changed.structuredContent as Structured;
+  assert.deepEqual(changedOut.problems, ['Link expiry date has passed']);
+  assert.equal(changedOut.ready, false);
+  assert.match(text(changed), /Must be fixed before it can be sent: Link expiry date has passed/);
+
+  const listed = await ok(client, 'list_onboarding_drafts', { status: 'draft' });
+  const entry = listed.drafts.find((draft: Structured) => draft.id === out.draft.id);
+  assert.deepEqual(entry.problems, ['Link expiry date has passed']);
+  assert.equal(entry.ready, false);
+  const listedText = text(await call(client, 'list_onboarding_drafts', { status: 'draft' }));
+  assert.match(listedText, /Link expiry date has passed/);
+  await OnboardingDraft.deleteOne({ _id: out.draft.id });
+});
+
+test('the draft tools never offer sending and never mention sending several drafts at once', async () => {
+  const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
+  const { tools } = await client.listTools();
+  const draftTools = tools.filter((tool) => tool.name.includes('draft'));
+  assert.ok(draftTools.length >= 4);
+  for (const tool of draftTools) {
+    assert.ok(!/several selected|send selected|at once/i.test(tool.description ?? ''), tool.name);
+  }
+  assert.ok(!tools.some((tool) => /^send_/.test(tool.name)));
+});
+
 test('list_onboarding_drafts shows who prepared each draft and is open to onboarding viewers', async () => {
   await OnboardingDraft.deleteMany({});
   await OnboardingDraft.create({ user: dan._id, createdBy: olga._id, createdVia: 'dashboard', company: Company.NKSR });

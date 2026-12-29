@@ -3402,25 +3402,6 @@ a.form-submit {
   outline-offset: 2px;
 }
 
-.ro-drafts-send.form-submit {
-  width: auto;
-  flex: 0 0 auto;
-  padding: 0 24px;
-}
-
-.ro-drafts-send.form-submit:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.ro-drafts-table input[type="checkbox"] {
-  width: 17px;
-  height: 17px;
-  margin: 0;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
 .ro-draft-person,
 .ro-draft-email {
   display: block;
@@ -3453,45 +3434,6 @@ a.form-submit {
   margin-top: 12px;
 }
 
-.ro-drafts-results:empty {
-  display: none;
-}
-
-.ro-drafts-results {
-  margin-top: 16px;
-  padding: 14px 16px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  font-size: 14px;
-  color: var(--text-primary);
-}
-
-.ro-drafts-summary {
-  margin: 0 0 8px;
-  font-weight: 600;
-}
-
-.ro-drafts-result-list {
-  margin: 0;
-  padding-left: 20px;
-}
-
-.ro-drafts-result-list li {
-  margin-bottom: 4px;
-}
-
-.ro-drafts-result-list li.is-sent {
-  color: var(--ro-good);
-}
-
-.ro-drafts-result-list li.is-failed {
-  color: var(--ro-bad);
-}
-
-.ro-drafts-result-list li.is-not-reached {
-  color: var(--ro-warn);
-}
-
 .ro-draft-banner {
   display: flex;
   align-items: center;
@@ -3510,15 +3452,6 @@ a.form-submit {
 
 .ro-draft-banner-text {
   margin: 0;
-  font-size: 14px;
-  color: var(--text-primary);
-}
-
-.ro-confirm-list {
-  max-height: 220px;
-  overflow-y: auto;
-  margin: 12px 0 0;
-  padding-left: 20px;
   font-size: 14px;
   color: var(--text-primary);
 }
@@ -3644,20 +3577,4 @@ a.form-submit {
 
 .mcpu-notice:empty {
   display: none;
-}
-
-.ro-drafts-limit {
-  margin: 0 0 12px;
-  font-size: 14px;
-  color: var(--ro-bad);
-  text-align: right;
-}
-
-.ro-drafts-results:focus {
-  outline: none;
-}
-
-.ro-drafts-results:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }

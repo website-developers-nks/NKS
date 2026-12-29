@@ -5,14 +5,14 @@ Addendum to `2026-12-28-admin-mcp-server-design.md`. Where the two disagree, thi
 ## Why
 
 - Onboarding invites create a personal link and often carry personal documents. The user wants a human to make the final send. The AI should only **prepare** onboardings.
-- Admins also want to save their own half-finished invites. CSV batches should be easy to send after review.
+- Admins also want to save their own half-finished invites. CSV batches should be easy to review and send one by one.
 - The AI should be able to attach documents. AI apps cannot pass file bytes through MCP, so the user uploads the file through a short-lived link instead.
 - A daily cron (`/api/cron/onboarding-reminders`, 04:00 UTC = 09:30 IST) already reminds idle pending onboardings, and the dashboard has a Remind button. AI reminders are not needed.
 
 ## Decisions (made by the user, 2026-12-29)
 
 1. The AI can no longer send onboarding invites. It creates, edits, lists and deletes **onboarding drafts**. An admin sends them from the dashboard.
-2. Dashboard: the Register Onboarding page gets **Save as draft** and a **Drafts** list. A draft can be opened in the normal form, edited and sent, or several can be ticked and sent together. Dashboard admins can save their own drafts too.
+2. Dashboard: the Register Onboarding page gets **Save as draft** and a **Drafts** list. A draft is opened in the normal form, completed or edited and sent from there, one at a time (multi-select send was removed: every send goes through the form's checks). Dashboard admins can save their own drafts too.
 3. The AI can no longer send reminders. It can still report who is pending, how many reminders were sent and when the last one went out.
 4. Attachments from the AI come **only** from upload links the AI created (option B). The AI cannot attach files the admin uploaded in the dashboard any other way.
 
@@ -52,7 +52,8 @@ Sending a draft goes through the **existing** invite creation code (`executeOnbo
 
 - On success: `status='sent'`, plus `sentOnboardingId`, `sentAt` and `sentBy`. This is an atomic compare-and-set from `'draft'` so a draft cannot be sent twice.
 - On failure: the draft stays a draft and the error is returned for that draft.
-- "Send selected" (up to 50) sends drafts one by one within the 30 s function budget. It returns per-draft results (`sent` / `failed` + message / `not_reached`), and drafts not reached stay drafts. Required fields missing → `failed` with a clear message ("Company is missing").
+- Readiness: each draft view has `missing` (empty required fields), `problems` (set values that must be fixed) and `ready`. A draft is **ready to send** only if the form would accept it: company, office location, department and employment type set to known values; a link expiry date in the future; a session length (if set) between 00:01 and 23:59 in whole minutes (no session length uses the form's 10:00 default); the person still exists and is not an admin; title at most 200 characters; extra message at most 50,000 characters; CC and BCC valid emails, at most 20 each; at most 10 attachments, all still available; valid custom questions; and the chosen Google Sheet / Drive sync still set up. `sendDraft` refuses with `400 draft_incomplete` and `{ missing, problems }` whenever any rule fails, so the rule is enforced on the server, not only in the UI.
+- There is no batch send: drafts are sent one at a time from the form.
 
 ### REST routes
 
@@ -66,7 +67,6 @@ Under `/api/admin`, all `requireAdminAuth` + `requirePermission(ManageOnboarding
 | `PUT /onboarding-drafts/:id` | Update |
 | `DELETE /onboarding-drafts/:id` | Delete |
 | `POST /onboarding-drafts/:id/send` | Send one |
-| `POST /onboarding-drafts/send` | `{ ids: [] }`, send selected |
 
 Audit actions: `onboarding.draft_created`, `onboarding.draft_updated`, `onboarding.draft_deleted`, `onboarding.draft_sent` (category onboarding). The send also writes the existing invite audit. Each action needs an entry in `CATEGORY_BY_ACTION`.
 
@@ -74,9 +74,8 @@ Audit actions: `onboarding.draft_created`, `onboarding.draft_updated`, `onboardi
 
 - A **Save as draft** button next to the send button. It saves the current form, including uploaded attachments, custom questions and Sheet/Drive, without requiring all fields.
 - A **Drafts** section above the form, as a table:
-  - columns: checkbox, person (name + email), company, prepared by ("<admin>" or "<admin> via AI (<client>)"), created (IST), attachment count, and actions **Open** and **Delete**;
-  - a **Send selected** button with a confirm dialog listing the people;
-  - per-draft results shown inline, announced through `aria-live`.
+  - columns: person (name + email), company, prepared by ("<admin>" or "<admin> via AI (<client>)"), created (IST), attachment count, status ("Ready to send" or "Needs completing. Missing: … To fix: …"), and actions **Open** ("Open to complete" when not ready) and **Delete**;
+  - no checkboxes and no multi-select send.
 - **Open** loads the draft into the form: every field, the attachments (as already-uploaded chips), custom questions and Sheet/Drive. Sending the form then sends the invite and marks that draft sent. Editing and saving updates the draft.
 - The usual rules apply: textContent only for names, WCAG, relative `/api` paths, no code comments, asset version bump.
 
@@ -84,7 +83,7 @@ Audit actions: `onboarding.draft_created`, `onboarding.draft_updated`, `onboardi
 
 | Tool | Does |
 |---|---|
-| `create_onboarding_draft` | `userId` or `email`, optional company/location/department/employmentType/expirationDate/title/extraContent/cc/bcc/attachmentIds. Returns the draft summary, `missing` (fields still needed before it can be sent) and `notIncluded` ("custom questions and Google Sheet/Drive sync can be added by the admin when opening the draft"). The description says plainly that the AI cannot send invites: an admin reviews and sends drafts on the Register Onboarding page. |
+| `create_onboarding_draft` | `userId` or `email`, optional company/location/department/employmentType/expirationDate/title/extraContent/cc/bcc/attachmentIds. Returns the draft summary, `missing` (fields still needed before it can be sent), `problems` (values to fix), `ready` and `notIncluded` ("custom questions and Google Sheet/Drive sync can be added by the admin when opening the draft"). The description says plainly that the AI cannot send invites: an admin reviews and sends drafts on the Register Onboarding page. |
 | `update_onboarding_draft` | Only drafts with `createdVia='ai'` created by the same admin, still in draft status |
 | `delete_onboarding_draft` | Same restriction |
 | `list_onboarding_drafts` | Scope `admin.read`; Manage Onboardings or View Onboarding List. Drafts summary, with status filter. |

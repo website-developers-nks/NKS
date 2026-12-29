@@ -211,7 +211,7 @@ export const getOnboardingProgressTool = defineTool({
 
 
 const AI_CANNOT_SEND =
-  'You cannot send onboarding invites: you only prepare drafts. An admin reviews each draft on the Register Onboarding page of the dashboard and sends it from there (one at a time, or several selected at once).';
+  'You cannot send onboarding invites: you only prepare drafts. An admin opens each draft on the Register Onboarding page of the dashboard and sends it from the form there, one draft at a time, only once nothing is missing and there are no problems.';
 
 const DASHBOARD_EXTRAS = 'Custom questions and Google Sheet/Drive sync can be added by the admin when opening the draft in the dashboard';
 
@@ -263,12 +263,16 @@ const draftOutput = z.object({
   sentAt: dateIST.nullable(),
   sentOnboardingId: z.string().nullable(),
   missing: z.array(z.string()).describe('Fields still needed before an admin can send it.'),
+  problems: z.array(z.string()).describe('Values that are set but must be fixed before an admin can send it, in plain words (for example "Link expiry date has passed").'),
+  ready: z.boolean().describe('True when nothing is missing and there are no problems, so an admin can send it from the dashboard.'),
   needsAttention: z.boolean().describe('True when sending was interrupted: the draft is marked sent but has no onboarding id.'),
   attention: z.string().nullable().describe('What to tell the user when needsAttention is true.'),
 });
 
 const draftMissingShape = {
   missing: z.array(z.string()).describe('Fields still needed before the draft can be sent. Ask the user for them or tell them the admin must fill them in.'),
+  problems: z.array(z.string()).describe('Things that must be fixed before the draft can be sent. Read them out to the user.'),
+  ready: z.boolean().describe('True when an admin can send the draft from the dashboard as it is.'),
 };
 
 const draftNotIncludedShape = {
@@ -303,6 +307,8 @@ function draftOut(view: DraftView, withContent: boolean) {
     sentAt: maybeDateIST(view.sentAt),
     sentOnboardingId: view.sentOnboardingId,
     missing: view.missing,
+    problems: view.problems,
+    ready: view.ready,
     needsAttention: view.needsAttention,
     attention: view.attention,
   };
@@ -334,7 +340,9 @@ function draftLines(view: DraftView): string[] {
     lines.push(`Attachments: ${view.attachments.map((file) => `${file.originalName} (${sizeText(file.sizeBytes)})`).join(', ')}`);
   }
   if (view.extraContentMarkdown?.trim()) lines.push('--- Extra message ---', view.extraContentMarkdown.trim(), '--- End of message ---');
-  lines.push(view.missing.length ? `Still missing before it can be sent: ${view.missing.join(', ')}` : 'All required fields are filled in.');
+  if (view.missing.length) lines.push(`Still missing before it can be sent: ${view.missing.join(', ')}`);
+  if (view.problems.length) lines.push(`Must be fixed before it can be sent: ${view.problems.join('; ')}`);
+  if (view.ready) lines.push('Ready to send: an admin can open it on the Register Onboarding page and send it.');
   return lines;
 }
 
@@ -344,7 +352,7 @@ function draftResult(heading: string, view: DraftView) {
   if (notIncluded.length) lines.push('Not included:', ...notIncluded.map((item) => `- ${item}`));
   lines.push('Nothing was sent. Show this summary to the user. An admin sends the draft from the Register Onboarding page.');
   return {
-    structured: { draft: draftOut(view, true), missing: view.missing, notIncluded },
+    structured: { draft: draftOut(view, true), missing: view.missing, problems: view.problems, ready: view.ready, notIncluded },
     summary: lines.join('\n'),
     targetIds: [view.id],
   };
@@ -391,7 +399,8 @@ export const createOnboardingDraftTool = defineTool({
   description: [
     'Prepare an onboarding invite for one new joiner as a draft. Nothing is sent and no onboarding link is created.',
     AI_CANNOT_SEND,
-    'Only the person (userId or email) is required; everything else can be filled in now or later. missing lists what is still needed before it can be sent (company, office, department, employment type, link expiry date).',
+    'Only the person (userId or email) is required; everything else can be filled in now or later. missing lists what is still needed before it can be sent (company, office, department, employment type, link expiry date) and problems lists values that must be fixed first (for example a link expiry date that has passed); ready is true when an admin can send it.',
+    'Invalid values are refused: unknown company, office, department or employment type, bad or more than 20 CC/BCC emails, a title over 200 characters, a link expiry date that is not in the future, and more attachments than allowed. Relay the error to the user and ask for a correct value.',
     'Use search_users to find the person, or create_user if they do not exist yet. For a list of new joiners (for example a CSV), create the users and one draft per person, then tell the user to review and send the drafts in the dashboard.',
     ASK_DRAFT_OPTIONAL,
   ].join(' '),
@@ -416,7 +425,7 @@ export const updateOnboardingDraftTool = defineTool({
     'You can only change drafts created through the AI for this same admin that have not been sent yet; others are refused with draft_not_editable, and sent drafts with draft_sent.',
     'attachmentIds replaces the attached files (keep the existing ids to keep them).',
     AI_CANNOT_SEND,
-    'Show the user the updated summary afterwards.',
+    'The same values are refused as in create_onboarding_draft (for example a link expiry date that is not in the future). Show the user the updated summary afterwards, including missing and problems.',
   ].join(' '),
   scope: 'admin.write',
   anyOf: MANAGE,
@@ -455,7 +464,7 @@ export const listOnboardingDraftsTool = defineTool({
   name: 'list_onboarding_drafts',
   title: 'List onboarding drafts',
   description: [
-    'List onboarding drafts newest first: person, company, office, who prepared it (an admin, or an admin via AI), attachment count and what is still missing.',
+    'List onboarding drafts newest first: person, company, office, who prepared it (an admin, or an admin via AI), attachment count, what is still missing, what must be fixed (problems) and whether it is ready to send.',
     'Without status it shows drafts waiting for an admin to send them, plus sent drafts whose sending was interrupted (needsAttention); status draft shows only waiting drafts; status sent shows drafts already sent, with the onboarding id.',
     AI_CANNOT_SEND,
   ].join(' '),
@@ -477,7 +486,7 @@ export const listOnboardingDraftsTool = defineTool({
     const result = await onboardingToolDeps.listDrafts(ctx.actor, input);
     const lines = result.drafts.map(
       (view) =>
-        `- ${personText(view.person)}: ${view.company ?? 'no company yet'}, prepared by ${preparedBy(view)}, ${view.attachments.length} attachment(s)${view.missing.length ? `, missing ${view.missing.join(', ')}` : ''}${view.status === 'sent' ? `, sent ${view.sentAt ? toDateIST(view.sentAt).ist : ''}` : ''}${view.needsAttention ? `. ${view.attention}` : ''} (id ${view.id})`,
+        `- ${personText(view.person)}: ${view.company ?? 'no company yet'}, prepared by ${preparedBy(view)}, ${view.attachments.length} attachment(s)${view.missing.length ? `, missing ${view.missing.join(', ')}` : ''}${view.problems.length ? `, to fix: ${view.problems.join('; ')}` : ''}${view.ready ? ', ready to send' : ''}${view.status === 'sent' ? `, sent ${view.sentAt ? toDateIST(view.sentAt).ist : ''}` : ''}${view.needsAttention ? `. ${view.attention}` : ''} (id ${view.id})`,
     );
     const summary = result.drafts.length
       ? `Found ${result.total} ${input.status === 'sent' ? 'sent ' : ''}draft(s); showing ${result.drafts.length}:\n${lines.join('\n')}${moreHint(result.nextCursor)}`

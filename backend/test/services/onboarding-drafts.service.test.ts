@@ -264,39 +264,6 @@ test('a refused send keeps the draft a draft and returns the error', async () =>
     assert.equal(err.message, 'Company, Department, Employment type and Link expiry date are missing.');
     return true;
   });
-  const past = await drafts.createDraft(manager(), complete(ada, { expirationDate: new Date(Date.now() - DAY).toISOString() }));
-  assert.deepEqual(past.missing, ['Link expiry date (the saved date has passed)']);
-});
-
-test('send selected reports sent, failed and not reached per draft within the budget', async () => {
-  const good = await drafts.createDraft(manager(), complete(ada));
-  const noCompany = await drafts.createDraft(manager(), complete(bob, { company: undefined }));
-  const later = await drafts.createDraft(manager(), complete(cat));
-  const missingId = String(new Types.ObjectId());
-
-  let clock = 0;
-  const now = () => {
-    clock += 6_000;
-    return clock;
-  };
-  const result = await drafts.sendDrafts(manager(), [good.id, noCompany.id, missingId, later.id], { budgetMs: 20_000, now });
-  assert.deepEqual(
-    result.results.map((entry) => entry.status),
-    ['sent', 'failed', 'failed', 'not_reached'],
-  );
-  assert.equal(result.results[1].error, 'Company is missing.');
-  assert.equal(result.results[2].error, 'Draft not found.');
-  assert.equal(result.results[0].person?.email, 'ada@x.com');
-  assert.ok(result.results[0].onboardingId);
-  assert.deepEqual({ sent: result.sent, failed: result.failed, notReached: result.notReached }, { sent: 1, failed: 2, notReached: 1 });
-  assert.equal((await OnboardingDraft.findById(later.id).lean())?.status, 'draft');
-  assert.equal((await OnboardingDraft.findById(noCompany.id).lean())?.status, 'draft');
-
-  await assert.rejects(() => drafts.sendDrafts(manager(), [], {}), isServiceError(400));
-  await assert.rejects(
-    () => drafts.sendDrafts(manager(), Array.from({ length: 51 }, () => String(new Types.ObjectId())), {}),
-    isServiceError(400),
-  );
 });
 
 test('AI attachments must come from an upload link of the same admin and connection', async () => {
@@ -380,7 +347,7 @@ test('an invite whose onboarding could not be rolled back stays sent and needs a
   await OnboardingAuth.deleteMany({ user: rex._id });
 });
 
-test('send selected reports an invite that went out as sent even when saving its onboarding id fails', async () => {
+test('a sent invite is reported as sent even when saving its onboarding id on the draft fails', async () => {
   const draft = await drafts.createDraft(manager(), complete(cat));
   const updateOne = OnboardingDraft.updateOne;
   (OnboardingDraft as unknown as { updateOne: unknown }).updateOne = function (this: unknown, filter: unknown, update: { $set?: Record<string, unknown> }, ...rest: unknown[]) {
@@ -389,15 +356,13 @@ test('send selected reports an invite that went out as sent even when saving its
   };
   let result;
   try {
-    result = await drafts.sendDrafts(manager(), [draft.id]);
+    result = await drafts.sendDraft(manager(), draft.id);
   } finally {
     (OnboardingDraft as unknown as { updateOne: unknown }).updateOne = updateOne;
   }
-  assert.equal(result.sent, 1);
-  assert.equal(result.failed, 0);
-  assert.equal(result.results[0].status, 'sent');
-  assert.ok(result.results[0].onboardingId);
-  assert.equal(result.results[0].person?.email, 'cat@x.com');
+  assert.equal(result.status, 'sent');
+  assert.ok(result.onboardingId);
+  assert.equal(result.person?.email, 'cat@x.com');
   const stored = await OnboardingDraft.findById(draft.id).lean();
   assert.equal(stored?.status, 'sent');
   assert.equal(stored?.sentOnboardingId, undefined);
@@ -414,4 +379,188 @@ test('the extra message HTML is sanitized when a draft is saved', async () => {
   const stored = await OnboardingDraft.findById(created.id).lean();
   assert.equal(stored?.extraContent, updated.extraContent);
   await OnboardingDraft.deleteOne({ _id: created.id });
+});
+
+async function rawDraft(fields: Record<string, unknown>) {
+  const base = complete(ada);
+  return OnboardingDraft.create({
+    user: ada._id,
+    company: base.company,
+    location: base.location,
+    department: base.department,
+    employmentType: base.employmentType,
+    expirationDate: new Date(base.expirationDate),
+    createdBy: root._id,
+    createdVia: 'dashboard',
+    ...fields,
+  });
+}
+
+async function refusedWith(id: unknown, problem: string) {
+  const before = await OnboardingAuth.countDocuments({});
+  await assert.rejects(() => drafts.sendDraft(manager(), String(id)), (err: unknown) => {
+    assert.ok(err instanceof ServiceError, String(err));
+    assert.equal(err.status, 400);
+    assert.equal(err.reason, 'draft_incomplete');
+    assert.ok(err.message.includes(problem), `${err.message} should mention ${problem}`);
+    assert.ok((err.extra?.problems as string[]).includes(problem), JSON.stringify(err.extra));
+    return true;
+  });
+  assert.equal(await OnboardingAuth.countDocuments({}), before);
+  assert.equal((await OnboardingDraft.findById(id).lean())?.status, 'draft');
+}
+
+test('a complete draft is ready with no missing fields and no problems', async () => {
+  const draft = await drafts.createDraft(manager(), complete(ada));
+  assert.deepEqual(draft.missing, []);
+  assert.deepEqual(draft.problems, []);
+  assert.equal(draft.ready, true);
+  const partial = await drafts.createDraft(manager(), { userId: String(ada._id) });
+  assert.equal(partial.ready, false);
+  assert.deepEqual(partial.problems, []);
+  await OnboardingDraft.deleteMany({ _id: { $in: [draft.id, partial.id] } });
+});
+
+test('a draft whose link expiry date has passed is not ready and cannot be sent', async () => {
+  const doc = await rawDraft({ expirationDate: new Date(Date.now() - DAY) });
+  const view = await drafts.getDraft(manager(), String(doc._id));
+  assert.deepEqual(view.missing, []);
+  assert.deepEqual(view.problems, ['Link expiry date has passed']);
+  assert.equal(view.ready, false);
+  await refusedWith(doc._id, 'Link expiry date has passed');
+  await OnboardingDraft.deleteOne({ _id: doc._id });
+});
+
+test('a session length outside 00:01 to 23:59 or not in whole minutes blocks sending', async () => {
+  for (const ttl of [90_000, 90, 30]) {
+    const doc = await rawDraft({ ttl });
+    const view = await drafts.getDraft(manager(), String(doc._id));
+    assert.deepEqual(view.problems, ['Session length must be between 00:01 and 23:59 (HH:MM)'], String(ttl));
+    await refusedWith(doc._id, 'Session length must be between 00:01 and 23:59 (HH:MM)');
+    await OnboardingDraft.deleteOne({ _id: doc._id });
+  }
+  const noTtl = await drafts.getDraft(manager(), String((await rawDraft({}))._id));
+  assert.deepEqual(noTtl.problems, [], 'no session length uses the 10:00 default, like the form');
+  await OnboardingDraft.deleteOne({ _id: noTtl.id });
+});
+
+test('a deleted person or an admin as the person blocks sending', async () => {
+  const gone = await User.create({ email: `gone-${new Types.ObjectId()}@x.com`, firstName: 'Gone', lastName: 'Person' });
+  const goneDraft = await rawDraft({ user: gone._id });
+  await User.deleteOne({ _id: gone._id });
+  assert.deepEqual((await drafts.getDraft(manager(), String(goneDraft._id))).problems, ['The person this draft is for no longer exists']);
+  await refusedWith(goneDraft._id, 'The person this draft is for no longer exists');
+
+  const adminDraft = await rawDraft({ user: other._id });
+  assert.deepEqual((await drafts.getDraft(manager(), String(adminDraft._id))).problems, ['The person is an admin; onboardings are only for new joiners']);
+  await refusedWith(adminDraft._id, 'The person is an admin; onboardings are only for new joiners');
+  await OnboardingDraft.deleteMany({ _id: { $in: [goneDraft._id, adminDraft._id] } });
+});
+
+test('a title over 200 characters or an extra message over the limit blocks sending', async () => {
+  const longTitle = await rawDraft({ title: 'x'.repeat(201) });
+  assert.deepEqual((await drafts.getDraft(manager(), String(longTitle._id))).problems, ['Title is longer than 200 characters']);
+  await refusedWith(longTitle._id, 'Title is longer than 200 characters');
+  const longMessage = await rawDraft({ extraContentMarkdown: 'y'.repeat(50_001) });
+  assert.deepEqual((await drafts.getDraft(manager(), String(longMessage._id))).problems, ['Extra message is longer than 50000 characters']);
+  await refusedWith(longMessage._id, 'Extra message is longer than 50000 characters');
+  await OnboardingDraft.deleteMany({ _id: { $in: [longTitle._id, longMessage._id] } });
+});
+
+test('invalid or too many CC and BCC addresses block sending', async () => {
+  const badCc = await rawDraft({ cc: ['hr@x.com', 'not-an-email'] });
+  assert.deepEqual((await drafts.getDraft(manager(), String(badCc._id))).problems, ['CC has an invalid email: not-an-email']);
+  await refusedWith(badCc._id, 'CC has an invalid email: not-an-email');
+  const manyBcc = await rawDraft({ bcc: Array.from({ length: 21 }, (_, i) => `p${i}@x.com`) });
+  assert.deepEqual((await drafts.getDraft(manager(), String(manyBcc._id))).problems, ['BCC has more than 20 addresses']);
+  await refusedWith(manyBcc._id, 'BCC has more than 20 addresses');
+  await OnboardingDraft.deleteMany({ _id: { $in: [badCc._id, manyBcc._id] } });
+});
+
+test('attachments that are gone or over the limit block sending', async () => {
+  const kept = await dashboardFile(root, 'kept.pdf');
+  const goneFile = await rawDraft({ attachments: [kept._id, new Types.ObjectId()] });
+  const view = await drafts.getDraft(manager(), String(goneFile._id));
+  assert.equal(view.attachments.length, 1);
+  assert.deepEqual(view.problems, ['1 attachment is no longer available; open the draft, save it and attach the file again']);
+  await refusedWith(goneFile._id, '1 attachment is no longer available; open the draft, save it and attach the file again');
+
+  const files = await Promise.all(Array.from({ length: 11 }, (_, i) => dashboardFile(root, `f${i}.pdf`)));
+  const tooMany = await rawDraft({ attachments: files.map((file) => file._id) });
+  assert.deepEqual((await drafts.getDraft(manager(), String(tooMany._id))).problems, ['More than 10 attachments']);
+  await refusedWith(tooMany._id, 'More than 10 attachments');
+  await OnboardingDraft.deleteMany({ _id: { $in: [goneFile._id, tooMany._id] } });
+});
+
+test('invalid custom questions block sending', async () => {
+  const doc = await rawDraft({ extraFields: [{ key: 'size', label: 'Shirt size', type: 'select', required: false, options: ['M'] }] });
+  assert.deepEqual((await drafts.getDraft(manager(), String(doc._id))).problems, ['Custom questions: "Shirt size" needs at least two choices.']);
+  await refusedWith(doc._id, 'Custom questions: "Shirt size" needs at least two choices.');
+  await OnboardingDraft.deleteOne({ _id: doc._id });
+});
+
+test('a Google Sheet or Drive sync that is no longer set up blocks sending', async () => {
+  const doc = await rawDraft({ sheetId: new Types.ObjectId(), driveId: new Types.ObjectId() });
+  assert.deepEqual((await drafts.getDraft(manager(), String(doc._id))).problems, [
+    'The Google Sheet chosen for this draft is no longer set up',
+    'The Drive sync chosen for this draft is no longer set up',
+  ]);
+  await refusedWith(doc._id, 'The Google Sheet chosen for this draft is no longer set up');
+  await OnboardingDraft.deleteOne({ _id: doc._id });
+});
+
+test('send reports missing fields and problems together', async () => {
+  const doc = await rawDraft({ company: undefined, expirationDate: new Date(Date.now() - DAY) });
+  await assert.rejects(() => drafts.sendDraft(manager(), String(doc._id)), (err: unknown) => {
+    assert.ok(err instanceof ServiceError);
+    assert.equal(err.reason, 'draft_incomplete');
+    assert.equal(err.message, 'Company is missing. Link expiry date has passed.');
+    assert.deepEqual(err.extra, { missing: ['Company'], problems: ['Link expiry date has passed'] });
+    return true;
+  });
+  await OnboardingDraft.deleteOne({ _id: doc._id });
+});
+
+test('saving refuses a malformed session length and a new expiry date in the past', async () => {
+  for (const ttl of [30, 90, 90_000, 1.5]) {
+    await assert.rejects(
+      () => drafts.createDraft(manager(), complete(ada, { ttl })),
+      (err: unknown) => err instanceof ServiceError && err.status === 400 && err.message === 'Session length must be between 00:01 and 23:59 (HH:MM).',
+    );
+  }
+  const minute = await drafts.createDraft(manager(), complete(ada, { ttl: 86_340 }));
+  assert.equal(minute.ttl, 86_340);
+  await assert.rejects(
+    () => drafts.createDraft(manager(), complete(ada, { expirationDate: new Date(Date.now() - DAY).toISOString() })),
+    (err: unknown) => err instanceof ServiceError && err.status === 400 && err.message === 'Link expiry date must be in the future.',
+  );
+  await assert.rejects(
+    () => drafts.createDraft(ai(), { userId: String(ada._id), expirationDate: new Date(Date.now() - DAY).toISOString() }),
+    (err: unknown) => err instanceof ServiceError && err.status === 400 && err.message === 'Link expiry date must be in the future.',
+  );
+  await assert.rejects(
+    () => drafts.createDraft(manager(), complete(ada, { expirationDate: 'not a date' })),
+    (err: unknown) => err instanceof ServiceError && err.status === 400 && err.message === 'Link expiry date must be a valid date.',
+  );
+  await OnboardingDraft.deleteOne({ _id: minute.id });
+});
+
+test('re-saving a draft keeps its stored expiry even after it passed, and reports the problem', async () => {
+  const passed = new Date(Date.now() - DAY);
+  const doc = await rawDraft({ expirationDate: passed });
+  const saved = await drafts.updateDraft(manager(), String(doc._id), complete(ada, { expirationDate: passed.toISOString(), title: 'Hi' }), 'replace');
+  assert.equal(saved.title, 'Hi');
+  assert.deepEqual(saved.problems, ['Link expiry date has passed']);
+  await assert.rejects(
+    () => drafts.updateDraft(manager(), String(doc._id), complete(ada, { expirationDate: new Date(Date.now() - 2 * DAY).toISOString() }), 'replace'),
+    (err: unknown) => err instanceof ServiceError && err.status === 400 && err.message === 'Link expiry date must be in the future.',
+  );
+  await OnboardingDraft.deleteOne({ _id: doc._id });
+});
+
+test('CC and BCC duplicates are dropped ignoring case', async () => {
+  const draft = await drafts.createDraft(manager(), complete(ada, { cc: ['HR@x.com', 'hr@x.com', 'ops@x.com'], bcc: 'a@x.com; A@X.COM' }));
+  assert.deepEqual(draft.cc, ['HR@x.com', 'ops@x.com']);
+  assert.deepEqual(draft.bcc, ['a@x.com']);
+  await OnboardingDraft.deleteOne({ _id: draft.id });
 });

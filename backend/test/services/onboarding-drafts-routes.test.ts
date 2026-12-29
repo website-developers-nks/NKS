@@ -100,7 +100,6 @@ test('draft routes need a session and Manage Onboardings', async () => {
   for (const [path, method] of [
     ['/onboarding-drafts', 'GET'],
     ['/onboarding-drafts', 'POST'],
-    ['/onboarding-drafts/send', 'POST'],
     [`/onboarding-drafts/${new Types.ObjectId()}`, 'GET'],
     [`/onboarding-drafts/${new Types.ObjectId()}`, 'PUT'],
     [`/onboarding-drafts/${new Types.ObjectId()}`, 'DELETE'],
@@ -118,7 +117,7 @@ test('save, list, open, update, send and delete drafts through the dashboard API
   assert.deepEqual(Object.keys(draft).sort(), [
     'attachments', 'attention', 'bcc', 'cc', 'company', 'createdAt', 'createdBy', 'createdVia', 'department', 'driveId', 'employmentType',
     'expirationDate', 'extraContent', 'extraContentMarkdown', 'extraFields', 'id', 'location', 'mcpClientName', 'missing', 'needsAttention',
-    'person', 'sentAt', 'sentBy', 'sentOnboardingId', 'sheetId', 'status', 'title', 'ttl', 'updatedAt', 'updatedBy',
+    'person', 'problems', 'ready', 'sentAt', 'sentBy', 'sentOnboardingId', 'sheetId', 'status', 'title', 'ttl', 'updatedAt', 'updatedBy',
   ]);
   assert.equal(draft.createdVia, 'dashboard');
   assert.deepEqual(draft.cc, ['hr@x.com']);
@@ -136,12 +135,17 @@ test('save, list, open, update, send and delete drafts through the dashboard API
 
   const notReady = await api(`/onboarding-drafts/${draft.id}/send`, manager, { method: 'POST' });
   assert.equal(notReady.status, 400);
-  assert.equal((await json(notReady)).reason, 'draft_incomplete');
+  const notReadyBody = await json(notReady);
+  assert.equal(notReadyBody.reason, 'draft_incomplete');
+  assert.deepEqual(notReadyBody.missing, ['Office location', 'Department', 'Employment type', 'Link expiry date']);
+  assert.deepEqual(notReadyBody.problems, []);
 
   const put = await api(`/onboarding-drafts/${draft.id}`, manager, { method: 'PUT', json: form(ada, { title: 'Welcome Ada' }) });
   assert.equal(put.status, 200);
   const updated = await json(put);
   assert.deepEqual(updated.missing, []);
+  assert.deepEqual(updated.problems, []);
+  assert.equal(updated.ready, true);
   assert.deepEqual(updated.cc, [], 'PUT replaces the whole draft');
   assert.equal(updated.ttl, 36000);
 
@@ -171,25 +175,7 @@ test('save, list, open, update, send and delete drafts through the dashboard API
   assert.equal((await api(`/onboarding-drafts/${throwaway.id}`, manager)).status, 404);
 });
 
-test('send selected returns per-draft results', async () => {
-  await OnboardingDraft.deleteMany({ status: 'draft' });
-  const ready = await json(await api('/onboarding-drafts', manager, { method: 'POST', json: form(bob) }));
-  const partial = await json(await api('/onboarding-drafts', manager, { method: 'POST', json: { userId: String(ada._id), location: 'gurugram' } }));
-  const response = await api('/onboarding-drafts/send', manager, { method: 'POST', json: { ids: [ready.id, partial.id] } });
-  assert.equal(response.status, 200);
-  const body = await json(response);
-  assert.deepEqual(Object.keys(body).sort(), ['failed', 'notReached', 'results', 'sent']);
-  assert.deepEqual({ sent: body.sent, failed: body.failed, notReached: body.notReached }, { sent: 1, failed: 1, notReached: 0 });
-  assert.equal(body.results[0].id, ready.id);
-  assert.equal(body.results[0].status, 'sent');
-  assert.ok(body.results[0].onboardingId);
-  assert.equal(body.results[0].person.email, 'bob@x.com');
-  assert.deepEqual(body.results[1], {
-    id: partial.id,
-    status: 'failed',
-    person: { id: String(ada._id), name: 'Ada Lovelace', email: 'ada@x.com' },
-    error: 'Company, Department, Employment type and Link expiry date are missing.',
-  });
-  const empty = await api('/onboarding-drafts/send', manager, { method: 'POST', json: { ids: [] } });
-  assert.equal(empty.status, 400);
+test('there is no batch send route: drafts are sent one at a time', async () => {
+  const response = await api('/onboarding-drafts/send', manager, { method: 'POST', json: { ids: [String(new Types.ObjectId())] } });
+  assert.equal(response.status, 404);
 });

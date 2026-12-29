@@ -365,10 +365,16 @@
       note.className = 'onboarding-row-key' + (draft.needsAttention ? ' is-attention' : '');
       if (draft.needsAttention) {
         note.textContent = draft.attention || 'Sending was interrupted; check the onboardings list before sending again.';
-      } else if (draft.missing && draft.missing.length) {
-        note.textContent = 'Not sent yet. Missing: ' + draft.missing.join(', ');
       } else {
-        note.textContent = 'Not sent yet. Ready to send.';
+        var missing = draft.missing || [];
+        var problems = draft.problems || [];
+        var ready = typeof draft.ready === 'boolean' ? draft.ready : !missing.length && !problems.length;
+        var noteParts = ['Not sent yet.'];
+        if (ready) noteParts.push('Ready to send.');
+        if (!ready && missing.length) noteParts.push('Missing: ' + missing.join(', ') + '.');
+        if (!ready && problems.length) noteParts.push('To fix: ' + problems.join('; ') + '.');
+        if (!ready && !missing.length && !problems.length) noteParts.push('Needs completing.');
+        note.textContent = noteParts.join(' ');
       }
       info.appendChild(note);
 
