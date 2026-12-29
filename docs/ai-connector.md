@@ -96,6 +96,7 @@ If the group changed after the preview (someone removed or added), the send refu
 | `/api/mcp/oauth/authorize` | 30 per minute per IP |
 | `/api/mcp/oauth/token` | 60 per minute per IP |
 | `/api/mcp/oauth/register` | 10 per hour per IP |
+| `/api/mcp/oauth/revoke` | 60 per minute per IP |
 | `/api/mcp/oauth/decision` (consent) | 20 per minute per admin |
 | Access token | 1 hour |
 | Refresh token | 30 days, replaced on every use |
@@ -144,7 +145,9 @@ Add a remote / HTTP (Streamable HTTP) MCP server with the connector URL. These t
 
 - **Your own apps:** dashboard home → **Connected AI apps** → **Disconnect** on the app's row. The app's access and refresh tokens stop working immediately (its next call gets 401) and `ai.revoked` is written to the audit log. To use it again, connect again.
 - **Anyone's apps:** admins with Manage Permissions also see **All connected AI apps** and can disconnect any of them.
-- Access also ends automatically when the admin is deleted, stops being an admin, or their group loses **Use AI connector**.
+- **Deleting or demoting an admin disconnects their AI apps.** When an admin is deleted, stops being an admin, or is moved to a permission group without **Use AI connector**, every app they connected is disconnected at once (tokens revoked, `ai.revoked` written with the reason). Making them an admin again does not bring the old connections back: they must connect again.
+- If **Use AI connector** is removed from a group itself, its members' apps are refused while the group lacks it (every call re-reads permissions) but are not disconnected; adding the permission back restores them. Disconnect them on **All connected AI apps** if they should not come back.
+- A connection whose admin no longer exists (from before this was automatic) shows as **Deleted admin** on **All connected AI apps** and can be disconnected there.
 - Reusing an old refresh token after it was replaced (outside a 30-second grace window for parallel refreshes) ends that sign-in and writes `ai.token_reuse_detected`.
 
 To see what AI apps did: Audit logs page, category **AI**, or tick **via AI**.
@@ -163,7 +166,7 @@ Environment variables (see `backend/.env.example`):
 | `PUBLIC_BASE_URL` | The public site address, e.g. `https://www.nksecurities.com`. Required when `MCP_ENABLED=true`. It becomes the OAuth issuer, the consent page origin and the resource `<PUBLIC_BASE_URL>/api/mcp`. Use the exact host people reach the site on (with or without `www`), because AI apps compare it exactly. |
 | `MCP_REDIRECT_ALLOWLIST` | Comma-separated redirect URIs AI apps may register. An entry is an exact URI, or an `https://host/path/` prefix when it ends with `/`. Any other redirect is refused with `invalid_redirect_uri`. |
 | `MCP_ALLOW_LOCALHOST_REDIRECTS` | `true` lets local tools register `http://localhost:<any port>/…` and `http://127.0.0.1:<any port>/…`. Default `false`; production `true` (Claude Code, Cursor, VS Code, MCP Inspector need it). |
-| `CORS_ORIGINS` | Must include the origin of `PUBLIC_BASE_URL`; the consent page calls `/api/mcp/oauth/*` and `/api/admin/auth` from it. |
+| `CORS_ORIGINS` | Must include the origin of `PUBLIC_BASE_URL`; the consent page calls `/api/mcp/oauth/*` (including its own sign-in) from it. |
 
 Default allowlist (in `.env.example`):
 

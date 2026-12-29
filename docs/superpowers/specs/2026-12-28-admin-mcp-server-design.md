@@ -103,8 +103,8 @@ New dependencies, exact pins: `@modelcontextprotocol/sdk` `1.32.3` (latest, 2026
 
 ### 6.1 Discovery
 - `GET /.well-known/oauth-protected-resource/api/mcp` (and `/.well-known/oauth-protected-resource`) → RFC 9728 metadata: `resource` = `${PUBLIC_BASE_URL}/api/mcp`, `authorization_servers` = [`${PUBLIC_BASE_URL}`], `scopes_supported` = `["admin.read","admin.write"]`, `resource_name` = "NK Securities Admin".
-- `GET /.well-known/oauth-authorization-server` → RFC 8414 metadata from `mcpAuthRouter`: endpoints under `/api/mcp/oauth/*`, `code_challenge_methods_supported: ["S256"]`, `grant_types_supported: ["authorization_code","refresh_token"]`, `token_endpoint_auth_methods_supported: ["none","client_secret_post"]`.
-- Unauthenticated calls to `/api/mcp` return 401 with `WWW-Authenticate: Bearer resource_metadata="<url>", scope="admin.read"`. Calls whose token lacks a needed scope return 403 with `error="insufficient_scope"`.
+- `GET /.well-known/oauth-authorization-server` → RFC 8414 metadata from `mcpAuthRouter`: endpoints under `/api/mcp/oauth/*`, `code_challenge_methods_supported: ["S256"]`, `grant_types_supported: ["authorization_code","refresh_token"]`, `token_endpoint_auth_methods_supported: ["none"]`. Only public clients with PKCE are registered (no client secrets are issued or stored), so `none` is the only method advertised.
+- Unauthenticated calls to `/api/mcp` return 401 with `WWW-Authenticate: Bearer resource_metadata="<url>", scope="admin.read admin.write"`. Both scopes are asked for so one sign-in covers the write tools without a step-up; the admin can still untick write on the consent page. Calls whose token lacks a needed scope return 403 with `error="insufficient_scope"`.
 - `vercel.json`: add rewrite `{"source": "/.well-known/(oauth-.*)", "destination": "/api"}` before the `/api/(.*)` rule; the Express app serves those paths.
 - New env: `PUBLIC_BASE_URL` (e.g. `https://www.nksecurities.com`), required when `MCP_ENABLED=true`.
 
