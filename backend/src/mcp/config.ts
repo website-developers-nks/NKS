@@ -40,3 +40,14 @@ export function getMcpConfig(): McpConfig {
     allowLocalhostRedirects: isTrue(process.env.MCP_ALLOW_LOCALHOST_REDIRECTS),
   };
 }
+
+export function isPublicBaseUrlSet(): boolean {
+  const raw = (process.env.PUBLIC_BASE_URL ?? '').trim();
+  if (!raw) return false;
+  try {
+    new URL(raw);
+    return true;
+  } catch {
+    return false;
+  }
+}

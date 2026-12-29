@@ -139,7 +139,7 @@ export async function recordAudit(input: RecordAuditInput): Promise<void> {
       targetLabel: input.target?.label,
       ip: input.ip,
       userAgent: input.userAgent,
-      meta: input.actor.meta || input.meta ? { ...input.actor.meta, ...input.meta } : undefined,
+      meta: input.actor.meta || input.meta ? { ...input.meta, ...input.actor.meta } : undefined,
     });
   } catch (err) {
     console.error('[audit] persist failed', (err as Error).message);

@@ -13,6 +13,7 @@ import docUploadRouter from './routes/doc-upload.router';
 import adminRouter from './routes/admin.router';
 import cronRouter from './routes/cron.router';
 import mcpConsentRouter from './mcp/auth/consent.router';
+import mcpRouter, { isMcpPublicPath } from './mcp/router';
 
 const app = express();
 
@@ -42,6 +43,8 @@ app.use(helmet({
   crossOriginEmbedderPolicy: false,
 }));
 
+app.use(mcpRouter);
+
 // CORS configuration
 app.use(cors({
   origin: (origin, callback) => {
@@ -67,7 +70,7 @@ const globalLimiter = rateLimit({
   // Let express-rate-limit use default IP detection (works with trust proxy)
   skip: (req: Request) => {
     // Skip rate limiting for health checks
-    return req.path === '/api/ping' || req.path === '/api/ping/';
+    return req.path === '/api/ping' || req.path === '/api/ping/' || isMcpPublicPath(req.path);
   },
 });
 

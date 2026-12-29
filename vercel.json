@@ -11,6 +11,7 @@
     }
   },
   "rewrites": [
+    { "source": "/.well-known/(oauth-.*)", "destination": "/api" },
     { "source": "/api/(.*)", "destination": "/api" }
   ],
   "crons": [
@@ -61,7 +62,7 @@
       ]
     },
     {
-      "source": "/(.*)",
+      "source": "/((?!mcp-authorize\\.html$).*)",
       "headers": [
         { "key": "X-Content-Type-Options", "value": "nosniff" },
         { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },

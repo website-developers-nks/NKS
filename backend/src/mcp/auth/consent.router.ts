@@ -355,16 +355,15 @@ router.post('/decision', requireTrustedOrigin, loadRequestAndAdmin, decisionLimi
       return;
     }
 
-    if (!admin) throw new ServiceError(401, 'Sign in to continue.', 'not_signed_in');
     const clientName = await clientNameFor(claimed.clientId);
-    const grant = await upsertGrant(admin, claimed.clientId, clientName, granted);
+    const grant = await upsertGrant(admin!, claimed.clientId, clientName, granted);
     await McpClient.updateOne({ clientId: claimed.clientId }, { $set: { hasGrant: true } });
     const code = await createAuthCode(claimed, grant, granted, { config: locals(res).config });
     const grantId = String(grant._id);
 
     await recordAudit({
       action: AuditAction.AiConnected,
-      actor: adminActor(admin),
+      actor: adminActor(admin!),
       target: { type: 'mcp_grant', id: grantId, label: clientName },
       meta: { clientName, clientId: claimed.clientId, scopes: granted, grantId },
       ...requestContext(req),

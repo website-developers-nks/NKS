@@ -457,3 +457,18 @@ test('tokens are stored only as hashes and no plain token is in the database', a
     assert.equal(raw.includes('nksr_'), false, `plain refresh token found in ${collection.collectionName}`);
   }
 });
+
+test('verifyToken and verifyAccessToken narrow scopes to the grant current scopes', async () => {
+  const tokens = await issueTokens(grant, ['admin.read', 'admin.write'], undefined, { now, config });
+  try {
+    await McpGrant.updateOne({ _id: grant._id }, { scopes: ['admin.read'] });
+    const context = await verifyToken(tokens.access_token, { now, config });
+    assert.deepEqual(context.scopes, ['admin.read']);
+    const info = await provider.verifyAccessToken(tokens.access_token);
+    assert.deepEqual(info.scopes, ['admin.read']);
+    await McpGrant.updateOne({ _id: grant._id }, { scopes: [] });
+    await assert.rejects(verifyToken(tokens.access_token, { now, config }), isError(InvalidTokenError));
+  } finally {
+    await McpGrant.updateOne({ _id: grant._id }, { scopes: ['admin.read', 'admin.write'] });
+  }
+});

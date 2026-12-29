@@ -85,6 +85,9 @@ export async function verifyToken(token: string, options: McpAuthOptions = {}): 
     throw new InvalidTokenError('Invalid access token');
   }
 
+  const scopes = record.scopes.filter((scope) => grant.scopes.includes(scope));
+  if (!scopes.length) throw new InvalidTokenError('No scopes remain on this AI connection');
+
   const active = await loadActiveAdmin(record.admin);
   if (!active) throw new InvalidTokenError('This account can no longer use the AI connector');
 
@@ -96,7 +99,7 @@ export async function verifyToken(token: string, options: McpAuthOptions = {}): 
   return {
     admin: active.admin,
     permissions: active.permissions,
-    scopes: [...record.scopes],
+    scopes,
     grantId: String(grant._id),
     clientId: record.clientId,
     clientName: grant.clientName,
