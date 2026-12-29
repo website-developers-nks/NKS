@@ -15,6 +15,10 @@ import { AdminLoginOtp } from '../../src/db/models/admin-login-otp.model';
 import { RateLimitHit } from '../../src/db/models/rate-limit-hit.model';
 import { AuditLog, AuditAction } from '../../src/db/models/audit-log.model';
 import { randomToken, sha256 } from '../../src/mcp/auth/secrets';
+import { McpToken } from '../../src/db/models/mcp-token.model';
+import { getMcpConfig } from '../../src/mcp/config';
+import { issueTokens } from '../../src/mcp/auth/provider';
+import { verifyToken } from '../../src/mcp/auth/verify-token';
 import { hashPassword } from '../../src/lib/password';
 
 const PUBLIC_BASE = 'https://admin.example.com';
@@ -378,6 +382,27 @@ test('a revoked grant is restored with the new scopes', async () => {
   assert.equal(grant?.revokedBy, undefined);
   assert.deepEqual(grant?.scopes, ['admin.read']);
   assert.equal(await McpGrant.countDocuments({ admin: aiAdmin._id, clientId: 'client-2' }), 1);
+});
+
+test('re-approving a revoked grant kills tokens minted during the revoke race, but re-approving an active one does not', async () => {
+  await McpClient.create({ clientId: 'client-3', clientName: 'Race', redirectUris: [REDIRECT] });
+  const grant = await McpGrant.create({ admin: aiAdmin._id, clientId: 'client-3', clientName: 'Race', scopes: ['admin.read'] });
+  const stray = await issueTokens(grant, ['admin.read'], undefined, { config: getMcpConfig() });
+  await McpGrant.updateOne({ _id: grant._id }, { $set: { revokedAt: new Date() } });
+  assert.equal(await McpToken.countDocuments({ grant: grant._id, revokedAt: { $exists: false } }), 2);
+
+  const requestId = await newRequest({ clientId: 'client-3' });
+  const res = await call('POST', '/api/mcp/oauth/decision', { requestId, decision: 'allow', scopes: ['admin.read'] }, { cookie: 'admin-auth=dash-key-ai' });
+  assert.equal(res.status, 200);
+  assert.equal((await McpGrant.findById(grant._id).lean())?.revokedAt, undefined);
+  assert.equal(await McpToken.countDocuments({ grant: grant._id, revokedAt: { $exists: false } }), 0);
+  await assert.rejects(() => verifyToken(stray.access_token, { config: getMcpConfig() }));
+
+  const live = await issueTokens(grant, ['admin.read'], undefined, { config: getMcpConfig() });
+  const again = await newRequest({ clientId: 'client-3' });
+  const second = await call('POST', '/api/mcp/oauth/decision', { requestId: again, decision: 'allow', scopes: ['admin.read'] }, { cookie: 'admin-auth=dash-key-ai' });
+  assert.equal(second.status, 200);
+  await verifyToken(live.access_token, { config: getMcpConfig() });
 });
 
 test('wrong password and wrong code keep the existing messages and audit entries', async () => {

@@ -7,6 +7,7 @@ import { Permission, PermissionGroup } from '../../db/models/permission-group.mo
 import { McpAuthRequest, IMcpAuthRequest } from '../../db/models/mcp-auth-request.model';
 import { McpClient } from '../../db/models/mcp-client.model';
 import { McpGrant, IMcpGrant } from '../../db/models/mcp-grant.model';
+import { McpToken } from '../../db/models/mcp-token.model';
 import { AuditAction } from '../../db/models/audit-log.model';
 import { ADMIN_COOKIE, isAdminSessionExpired } from '../../lib/admin-session';
 import { recordAudit, adminActor, requestContext } from '../../services/audit-log.service';
@@ -185,6 +186,13 @@ function parseAllowedScopes(raw: unknown, authRequest: IMcpAuthRequest): string[
 }
 
 async function upsertGrant(admin: IUser, clientId: string, clientName: string, scopes: string[]): Promise<IMcpGrant> {
+  const existing = await McpGrant.findOne({ admin: admin._id, clientId }, { _id: 1, revokedAt: 1 }).lean();
+  if (existing?.revokedAt) {
+    await McpToken.updateMany(
+      { grant: existing._id, revokedAt: { $exists: false } },
+      { $set: { revokedAt: new Date() }, $unset: { graceResponse: 1, graceUntil: 1 } },
+    );
+  }
   const write = () =>
     McpGrant.findOneAndUpdate(
       { admin: admin._id, clientId },
