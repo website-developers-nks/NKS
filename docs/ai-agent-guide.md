@@ -23,11 +23,12 @@ The server's `initialize` response also carries short instructions with the admi
    `WWW-Authenticate: Bearer resource_metadata="<site>/.well-known/oauth-protected-resource/api/mcp", scope="admin.read admin.write"`.
 2. You read the resource metadata, then the authorization server metadata at `<site>/.well-known/oauth-authorization-server`. The issuer ends with a slash (`https://<host>/`); use it exactly as given.
 3. You register at `<site>/api/mcp/oauth/register` with `token_endpoint_auth_method: "none"`. No client secret is ever issued. Your redirect URI must be on the site's allowlist, otherwise registration fails with `invalid_redirect_uri`.
-4. You open `<site>/api/mcp/oauth/authorize` in the user's browser with PKCE S256 and `resource=<site>/api/mcp`. The admin signs in with email, password and an emailed code, then picks **Allow read-only**, **Allow read and actions** or **Deny**.
+4. You open `<site>/api/mcp/oauth/authorize` in the user's browser with PKCE S256 and `resource=<site>/api/mcp`. The admin signs in with email, password and an emailed code, then picks how long to stay connected (1 hour, 1 day, 7 days or 30 days; default 1 day) and **Allow read-only**, **Allow read and actions** or **Deny**.
 5. You exchange the code at `<site>/api/mcp/oauth/token`.
    - Access tokens start with `nksa_` and last 1 hour.
    - Refresh tokens start with `nksr_`, last 30 days and are replaced on every use. Always store the new one.
    - Never reuse an old refresh token. Reuse after the 30-second grace window ends the whole sign-in and is recorded as a security event.
+   - The connection ends at the time the admin chose. No token outlives it: `expires_in` can be shorter than 1 hour near the end, and after the end refresh fails with `invalid_grant`. Then tell the user the connection has expired and ask them to reconnect. `whoami` returns `connectionExpiresAt` so you can warn them ahead of time.
 6. You send `Authorization: Bearer nksa_...` on every MCP request.
 
 Your granted scope is what the admin picked, not what you asked for. If they picked read-only, the action tools are not listed for you.
@@ -36,7 +37,7 @@ Your granted scope is what the admin picked, not what you asked for. If they pic
 
 | You get | Meaning | What to do |
 |---|---|---|
-| `401` with `error="invalid_token"` | Token expired, or the app was disconnected | Refresh once. If refresh fails with `invalid_grant`, tell the user to reconnect. |
+| `401` with `error="invalid_token"` | Token expired, the connection reached its chosen end time, or the app was disconnected | Refresh once. If refresh fails with `invalid_grant`, tell the user to reconnect. |
 | `503` "AI connector is turned off" | The site switched the connector off | Tell the user; do not retry in a loop. |
 | `429` | Too many calls (see section 6) | Wait, then continue. Tell the user if it is the daily limit. |
 
@@ -164,7 +165,8 @@ The golden rule: **one user confirmation, at most one email.** When unsure wheth
 | One tool call | Stopped after 20 seconds |
 | Request body | 1 MB |
 | Confirmation token | 15 minutes, single use |
-| Access token / refresh token | 1 hour / 30 days (rotated on each use) |
+| Connection | 1 hour to 30 days, chosen by the admin on approval (default 1 day) |
+| Access token / refresh token | 1 hour / 30 days (rotated on each use), never past the connection's end |
 
 Failed sends (a check failed before sending) do not count toward the 20 per hour.
 

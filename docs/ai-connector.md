@@ -100,8 +100,9 @@ If the group changed after the preview (someone removed or added), the send refu
 | `/api/mcp/oauth/register` | 10 per hour per IP |
 | `/api/mcp/oauth/revoke` | 60 per minute per IP |
 | `/api/mcp/oauth/decision` (consent) | 20 per minute per admin |
-| Access token | 1 hour |
-| Refresh token | 30 days, replaced on every use |
+| Connection | 1 hour to 30 days, chosen on approval, default 1 day |
+| Access token | 1 hour (never past the connection's end) |
+| Refresh token | 30 days, replaced on every use (never past the connection's end) |
 | Login on the consent page | 10 minutes to finish |
 
 Group emails that don't all go out within the request are sent by the scheduled-email cron within about 5 minutes; the AI's result says how many went now and how many will follow.
@@ -110,7 +111,7 @@ Group emails that don't all go out within the request are sent by the scheduled-
 
 Copy the connector URL from **Connected AI apps** on the dashboard home page (`administrator.html`), or use `<PUBLIC_BASE_URL>/api/mcp`.
 
-When the app opens the sign-in page: sign in with your admin email and password, enter the emailed code, check the app name and "will be sent back to …" host, then choose **Allow read-only**, **Allow read and actions** or **Deny**. If you are already signed in to the dashboard in that browser, you go straight to the consent step. Signing in here does not sign you out of the dashboard on other devices.
+When the app opens the sign-in page: sign in with your admin email and password, enter the emailed code, check the app name and "will be sent back to …" host, pick how long to **Keep connected for** (1 hour, 1 day, 7 days or 30 days; 1 day is preselected), then choose **Allow read-only**, **Allow read and actions** or **Deny**. If you are already signed in to the dashboard in that browser, you go straight to the consent step. Signing in here does not sign you out of the dashboard on other devices.
 
 ### Claude (claude.ai web, desktop and mobile)
 
@@ -150,6 +151,7 @@ Add a remote / HTTP (Streamable HTTP) MCP server with the connector URL. These t
 - **Deleting or demoting an admin disconnects their AI apps.** When an admin is deleted, stops being an admin, or is moved to a permission group without **Use AI connector**, every app they connected is disconnected at once (tokens revoked, `ai.revoked` written with the reason). Making them an admin again does not bring the old connections back: they must connect again.
 - If **Use AI connector** is removed from a group itself, its members' apps are refused while the group lacks it (every call re-reads permissions) but are not disconnected; adding the permission back restores them. Disconnect them on **All connected AI apps** if they should not come back.
 - A connection whose admin no longer exists (from before this was automatic) shows as **Deleted admin** on **All connected AI apps** and can be disconnected there.
+- **Connections end on their own** at the time chosen on the consent page. After that the app's calls get 401 and its refresh fails with `invalid_grant`; connect again from the app to continue (you pick a new duration). Expired connections stay on **Connected AI apps** marked **Expired** in the **Expires** column until you disconnect them. Reconnecting the same app replaces the old connection and its end time.
 - Reusing an old refresh token after it was replaced (outside a 30-second grace window for parallel refreshes) ends that sign-in and writes `ai.token_reuse_detected`.
 
 To see what AI apps did: Audit logs page, category **AI**, or tick **via AI**.

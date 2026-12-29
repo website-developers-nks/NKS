@@ -454,3 +454,60 @@ test('every consent route answers 503 when the connector is turned off', async (
   const decision = await call('POST', '/api/mcp/oauth/decision', { requestId, decision: 'deny', scopes: [] }, { cookie: 'admin-auth=dash-key-ai' });
   assert.equal(decision.status, 503);
 });
+
+async function approveWith(clientId: string, extra: Record<string, unknown>): Promise<CallResult> {
+  const requestId = await newRequest({ clientId });
+  return call('POST', '/api/mcp/oauth/decision', { requestId, decision: 'allow', scopes: ['admin.read'], ...extra }, { cookie: 'admin-auth=dash-key-ai' });
+}
+
+test('the chosen connection duration sets the grant expiry, defaults to 1 day and is audited', async () => {
+  await McpClient.create({ clientId: 'client-dur', clientName: 'Durations', redirectUris: [REDIRECT] });
+  const cases: [string | undefined, number][] = [
+    [undefined, 24 * 3600_000],
+    ['1h', 3600_000],
+    ['1d', 24 * 3600_000],
+    ['7d', 7 * 24 * 3600_000],
+    ['30d', 30 * 24 * 3600_000],
+  ];
+  for (const [duration, ms] of cases) {
+    const startedAt = Date.now();
+    const res = await approveWith('client-dur', duration === undefined ? {} : { duration });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const grant = await McpGrant.findOne({ admin: aiAdmin._id, clientId: 'client-dur' }).lean();
+    assert.ok(grant?.expiresAt);
+    assert.ok(grant.expiresAt.getTime() >= startedAt + ms && grant.expiresAt.getTime() <= Date.now() + ms, `${duration}`);
+    assert.equal(grant.duration, duration ?? '1d');
+    const audit = await AuditLog.findOne({ action: AuditAction.AiConnected, 'meta.clientId': 'client-dur' }).sort({ createdAt: -1, _id: -1 }).lean();
+    assert.equal((audit?.meta as Record<string, unknown>).duration, duration ?? '1d');
+  }
+});
+
+test('an unknown connection duration is refused with invalid_duration and keeps the request open', async () => {
+  await McpClient.create({ clientId: 'client-bad-dur', clientName: 'Bad', redirectUris: [REDIRECT] });
+  const requestId = await newRequest({ clientId: 'client-bad-dur' });
+  for (const duration of ['2d', '', 3600, null, ['1d']]) {
+    const res = await call('POST', '/api/mcp/oauth/decision', { requestId, decision: 'allow', scopes: ['admin.read'], duration }, { cookie: 'admin-auth=dash-key-ai' });
+    assert.equal(res.status, 400, JSON.stringify(duration));
+    assert.equal(res.body.reason, 'invalid_duration');
+  }
+  assert.equal(await McpGrant.countDocuments({ clientId: 'client-bad-dur' }), 0);
+  const ok = await call('POST', '/api/mcp/oauth/decision', { requestId, decision: 'allow', scopes: ['admin.read'], duration: '7d' }, { cookie: 'admin-auth=dash-key-ai' });
+  assert.equal(ok.status, 200);
+});
+
+test('re-approval resets the connection expiry and duration', async () => {
+  await McpClient.create({ clientId: 'client-reapprove', clientName: 'Again', redirectUris: [REDIRECT] });
+  await McpGrant.create({
+    admin: aiAdmin._id,
+    clientId: 'client-reapprove',
+    clientName: 'Again',
+    scopes: ['admin.read'],
+    expiresAt: new Date(Date.now() - 1000),
+    duration: '1h',
+  });
+  const res = await approveWith('client-reapprove', { duration: '30d' });
+  assert.equal(res.status, 200);
+  const grant = await McpGrant.findOne({ admin: aiAdmin._id, clientId: 'client-reapprove' }).lean();
+  assert.equal(grant?.duration, '30d');
+  assert.ok(grant!.expiresAt!.getTime() > Date.now() + 29 * 24 * 3600_000);
+});

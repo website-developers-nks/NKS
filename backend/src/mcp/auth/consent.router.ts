@@ -17,7 +17,14 @@ import { handleServiceError } from '../../routes/service-response';
 import { MongoRateLimitStore } from '../../lib/mongo-rate-limit-store';
 import { McpConfig, getMcpConfig } from '../config';
 import { mcpLog } from '../log';
-import { MCP_SCOPES, createAuthCode } from './provider';
+import {
+  CONNECTION_DURATIONS,
+  ConnectionDuration,
+  DEFAULT_CONNECTION_DURATION,
+  MCP_SCOPES,
+  createAuthCode,
+  isConnectionDuration,
+} from './provider';
 import { randomToken, sha256 } from './secrets';
 
 export const CONSENT_COOKIE = 'mcp-consent';
@@ -185,7 +192,21 @@ function parseAllowedScopes(raw: unknown, authRequest: IMcpAuthRequest): string[
   return MCP_SCOPES.filter((scope) => requested.has(scope));
 }
 
-async function upsertGrant(admin: IUser, clientId: string, clientName: string, scopes: string[]): Promise<IMcpGrant> {
+function parseDuration(raw: unknown): ConnectionDuration {
+  if (raw === undefined) return DEFAULT_CONNECTION_DURATION;
+  if (!isConnectionDuration(raw)) {
+    throw new ServiceError(400, 'Choose how long to stay connected: 1 hour, 1 day, 7 days or 30 days.', 'invalid_duration');
+  }
+  return raw;
+}
+
+async function upsertGrant(
+  admin: IUser,
+  clientId: string,
+  clientName: string,
+  scopes: string[],
+  duration: ConnectionDuration,
+): Promise<IMcpGrant> {
   const existing = await McpGrant.findOne({ admin: admin._id, clientId }, { _id: 1, revokedAt: 1 }).lean();
   if (existing?.revokedAt) {
     await McpToken.updateMany(
@@ -196,7 +217,10 @@ async function upsertGrant(admin: IUser, clientId: string, clientName: string, s
   const write = () =>
     McpGrant.findOneAndUpdate(
       { admin: admin._id, clientId },
-      { $set: { scopes, clientName }, $unset: { revokedAt: 1, revokedBy: 1 } },
+      {
+        $set: { scopes, clientName, duration, expiresAt: new Date(Date.now() + CONNECTION_DURATIONS[duration] * 1000) },
+        $unset: { revokedAt: 1, revokedBy: 1 },
+      },
       { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     );
   try {
@@ -328,7 +352,11 @@ router.post('/verify-otp', requireTrustedOrigin, loginLimiter, async (req: Reque
 });
 
 router.post('/decision', requireTrustedOrigin, loadRequestAndAdmin, decisionLimiter, async (req: Request, res: Response) => {
-  const { decision, scopes } = (req.body ?? {}) as { decision?: unknown; scopes?: unknown };
+  const { decision, scopes, duration: rawDuration } = (req.body ?? {}) as {
+    decision?: unknown;
+    scopes?: unknown;
+    duration?: unknown;
+  };
   const authRequest = locals(res).authRequest!;
   const admin = locals(res).admin;
   try {
@@ -337,6 +365,7 @@ router.post('/decision', requireTrustedOrigin, loadRequestAndAdmin, decisionLimi
     }
 
     let granted: string[] = [];
+    let duration: ConnectionDuration = DEFAULT_CONNECTION_DURATION;
     if (decision === 'allow') {
       if (!admin) throw new ServiceError(401, 'Sign in to continue.', 'not_signed_in');
       const described = await describeAdmin(admin);
@@ -348,6 +377,7 @@ router.post('/decision', requireTrustedOrigin, loadRequestAndAdmin, decisionLimi
         );
       }
       granted = parseAllowedScopes(scopes, authRequest);
+      duration = parseDuration(rawDuration);
     }
 
     const claimed = await McpAuthRequest.findOneAndUpdate(
@@ -365,7 +395,7 @@ router.post('/decision', requireTrustedOrigin, loadRequestAndAdmin, decisionLimi
     }
 
     const clientName = await clientNameFor(claimed.clientId);
-    const grant = await upsertGrant(admin!, claimed.clientId, clientName, granted);
+    const grant = await upsertGrant(admin!, claimed.clientId, clientName, granted, duration);
     await McpClient.updateOne({ clientId: claimed.clientId }, { $set: { hasGrant: true } });
     const code = await createAuthCode(claimed, grant, granted, { config: locals(res).config });
     const grantId = String(grant._id);
@@ -374,7 +404,7 @@ router.post('/decision', requireTrustedOrigin, loadRequestAndAdmin, decisionLimi
       action: AuditAction.AiConnected,
       actor: adminActor(admin!),
       target: { type: 'mcp_grant', id: grantId, label: clientName },
-      meta: { clientName, clientId: claimed.clientId, scopes: granted, grantId },
+      meta: { clientName, clientId: claimed.clientId, scopes: granted, grantId, duration },
       ...requestContext(req),
     });
 

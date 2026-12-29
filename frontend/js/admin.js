@@ -3028,6 +3028,22 @@
       return withTime ? date.toLocaleString() : date.toLocaleDateString();
     }
 
+    function aiExpiry(grant) {
+      if (!grant.expiresAt) return 'No end time';
+      var date = new Date(grant.expiresAt);
+      if (isNaN(date.getTime())) return 'No end time';
+      if (grant.expired || date.getTime() <= Date.now()) return 'Expired';
+      return date.toLocaleString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true
+      }) + ' IST';
+    }
+
     function announceAi(el, message) {
       if (!el) return;
       el.textContent = '';
@@ -3121,6 +3137,7 @@
       aiCell(row, aiAccessLabel(grant.scopes));
       aiCell(row, aiDate(grant.createdAt, false));
       aiCell(row, aiDate(grant.lastUsedAt, true));
+      aiCell(row, aiExpiry(grant));
       var actionCell = aiCell(row, '');
       var btn = disconnectButton('Disconnect ' + grant.clientName);
       btn.addEventListener('click', function () {
@@ -3149,6 +3166,7 @@
       row.appendChild(adminCell);
       aiCell(row, grant.clientName);
       aiCell(row, aiDate(grant.lastUsedAt, true));
+      aiCell(row, aiExpiry(grant));
       var actionCell = aiCell(row, '');
       var btn = disconnectButton('Disconnect ' + grant.clientName + ' for ' + who);
       btn.addEventListener('click', function () {

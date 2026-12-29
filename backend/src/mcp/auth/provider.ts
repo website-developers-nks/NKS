@@ -32,6 +32,7 @@ import {
   loadActiveAdmin,
   resolveConfig,
   resolveNow,
+  grantExpired,
   resourceMatches,
   verifyToken,
 } from './verify-token';
@@ -43,10 +44,27 @@ export const AUTH_CODE_TTL_SECONDS = 60;
 export const AUTH_REQUEST_TTL_SECONDS = 10 * 60;
 export const REFRESH_GRACE_SECONDS = 30;
 
+export const CONNECTION_DURATIONS = {
+  '1h': 3600,
+  '1d': 24 * 3600,
+  '7d': 7 * 24 * 3600,
+  '30d': 30 * 24 * 3600,
+} as const;
+export type ConnectionDuration = keyof typeof CONNECTION_DURATIONS;
+export const DEFAULT_CONNECTION_DURATION: ConnectionDuration = '1d';
+
+export function isConnectionDuration(value: unknown): value is ConnectionDuration {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(CONNECTION_DURATIONS, value);
+}
+
 const CONSENT_PAGE = '/mcp-authorize.html';
 
 function addSeconds(date: Date, seconds: number): Date {
   return new Date(date.getTime() + seconds * 1000);
+}
+
+function capAt(date: Date, limit: Date | undefined): Date {
+  return limit && limit.getTime() < date.getTime() ? new Date(limit.getTime()) : date;
 }
 
 export function normalizeScopes(scopes: readonly string[] | undefined): string[] {
@@ -86,15 +104,17 @@ async function insertTokens(
   };
   const accessHash = sha256(accessToken);
   const refreshHash = sha256(refreshToken);
+  const accessExpiresAt = capAt(addSeconds(now, ACCESS_TOKEN_TTL_SECONDS), grant.expiresAt);
+  const refreshExpiresAt = capAt(addSeconds(now, REFRESH_TOKEN_TTL_SECONDS), grant.expiresAt);
   await McpToken.insertMany([
-    { ...base, hash: accessHash, kind: 'access', expiresAt: addSeconds(now, ACCESS_TOKEN_TTL_SECONDS) },
-    { ...base, hash: refreshHash, kind: 'refresh', expiresAt: addSeconds(now, REFRESH_TOKEN_TTL_SECONDS) },
+    { ...base, hash: accessHash, kind: 'access', expiresAt: accessExpiresAt },
+    { ...base, hash: refreshHash, kind: 'refresh', expiresAt: refreshExpiresAt },
   ]);
   return {
     tokens: {
       access_token: accessToken,
       token_type: 'Bearer',
-      expires_in: ACCESS_TOKEN_TTL_SECONDS,
+      expires_in: Math.max(0, Math.floor((accessExpiresAt.getTime() - now.getTime()) / 1000)),
       refresh_token: refreshToken,
       scope: scopes.join(' '),
     },
@@ -265,6 +285,9 @@ export class McpOAuthProvider implements OAuthServerProvider {
     ) {
       throw new InvalidGrantError('This AI connection is no longer active');
     }
+    if (grantExpired(grant, now)) {
+      throw new InvalidGrantError('This AI connection has expired. Reconnect from your AI app.');
+    }
     if (!(await loadActiveAdmin(code.admin))) {
       throw new InvalidGrantError('This account can no longer use the AI connector');
     }
@@ -297,7 +320,7 @@ export class McpOAuthProvider implements OAuthServerProvider {
     if (!record || record.clientId !== client.client_id) throw new InvalidGrantError('Invalid refresh token');
     if (record.revokedAt) throw new InvalidGrantError('Refresh token has been revoked');
     if (record.rotatedAt) {
-      await this.assertRefreshAllowed(record);
+      await this.assertRefreshAllowed(record, now);
       return this.replayOrRevoke(record, refreshToken, client, now);
     }
     if (record.expiresAt.getTime() <= now.getTime()) throw new InvalidGrantError('Refresh token has expired');
@@ -305,7 +328,7 @@ export class McpOAuthProvider implements OAuthServerProvider {
       throw new InvalidGrantError('Refresh token was issued for a different resource');
     }
 
-    const grant = await this.assertRefreshAllowed(record);
+    const grant = await this.assertRefreshAllowed(record, now);
 
     const allowed = intersectScopes(record.scopes, grant.scopes);
     let issueScopes = allowed;
@@ -340,9 +363,12 @@ export class McpOAuthProvider implements OAuthServerProvider {
     return issued.tokens;
   }
 
-  private async assertRefreshAllowed(record: IMcpToken): Promise<IMcpGrant> {
+  private async assertRefreshAllowed(record: IMcpToken, now: Date): Promise<IMcpGrant> {
     const grant = await McpGrant.findById(record.grant);
     if (!grant || grant.revokedAt) throw new InvalidGrantError('This AI connection is no longer active');
+    if (grantExpired(grant, now)) {
+      throw new InvalidGrantError('This AI connection has expired. Reconnect from your AI app.');
+    }
     if (!(await loadActiveAdmin(record.admin))) {
       throw new InvalidGrantError('This account can no longer use the AI connector');
     }

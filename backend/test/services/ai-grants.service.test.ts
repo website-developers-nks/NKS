@@ -76,7 +76,9 @@ test('listMyGrants returns only the admin\'s active grants and needs use_ai_conn
 
   const list = await service.listMyGrants(actor(ada, AI));
   assert.equal(list.length, 1);
-  assert.deepEqual(Object.keys(list[0]).sort(), ['clientName', 'createdAt', 'id', 'lastUsedAt', 'scopes']);
+  assert.deepEqual(Object.keys(list[0]).sort(), ['clientName', 'createdAt', 'expired', 'expiresAt', 'id', 'lastUsedAt', 'scopes']);
+  assert.equal(list[0].expiresAt, null);
+  assert.equal(list[0].expired, false);
   assert.equal(list[0].id, String(mine._id));
   assert.equal(list[0].clientName, 'Claude');
   assert.deepEqual(list[0].scopes, ['admin.read']);
@@ -99,6 +101,29 @@ test('listAllGrants needs manage_permissions and adds the admin name and email',
   const byApp = new Map(all.map((item) => [item.clientName, item]));
   assert.deepEqual(byApp.get('Claude')?.admin, { id: String(ada._id), name: 'Ada Admin', email: 'ada@x.com' });
   assert.deepEqual(byApp.get('ChatGPT')?.admin, { id: String(bob._id), name: 'Bob Boss', email: 'bob@x.com' });
+});
+
+test('grant lists show the connection expiry, keep expired grants and still let them be disconnected', async () => {
+  const live = await grantFor(ada, 'c-live', 'Live');
+  const old = await grantFor(ada, 'c-expired', 'Expired');
+  const future = new Date(Date.now() + 3600_000);
+  const past = new Date(Date.now() - 1000);
+  await McpGrant.updateOne({ _id: live._id }, { $set: { expiresAt: future } });
+  await McpGrant.updateOne({ _id: old._id }, { $set: { expiresAt: past } });
+
+  const mine = new Map((await service.listMyGrants(actor(ada, AI))).map((item) => [item.clientName, item]));
+  assert.equal(mine.get('Live')?.expiresAt?.toISOString(), future.toISOString());
+  assert.equal(mine.get('Live')?.expired, false);
+  assert.equal(mine.get('Expired')?.expiresAt?.toISOString(), past.toISOString());
+  assert.equal(mine.get('Expired')?.expired, true);
+
+  const all = new Map((await service.listAllGrants(actor(root, [Permission.ManagePermissions]))).map((item) => [item.clientName, item]));
+  assert.equal(all.get('Expired')?.expired, true);
+  assert.equal(all.get('Live')?.expired, false);
+
+  const result = await service.revokeGrant(actor(ada, AI), { grantId: String(old._id) });
+  assert.equal(result.revoked, true);
+  assert.equal((await service.listMyGrants(actor(ada, AI))).length, 1);
 });
 
 test('revoking your own grant revokes every token of every family and audits ai.revoked', async () => {

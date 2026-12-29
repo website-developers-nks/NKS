@@ -185,8 +185,17 @@ document.addEventListener('DOMContentLoaded', function () {
       });
   }
 
+  function durationInputs() {
+    return Array.prototype.slice.call(document.querySelectorAll('input[name="mcpa-duration"]'));
+  }
+
+  function selectedDuration() {
+    var checked = durationInputs().filter(function (input) { return input.checked; })[0];
+    return checked ? checked.value : '1d';
+  }
+
   function setChoicesDisabled(disabled) {
-    [allowRead, allowWrite, denyBtn, noPermissionCancel, loginCancel, otpCancel].forEach(function (btn) {
+    [allowRead, allowWrite, denyBtn, noPermissionCancel, loginCancel, otpCancel].concat(durationInputs()).forEach(function (btn) {
       btn.disabled = disabled;
     });
   }
@@ -196,7 +205,9 @@ document.addEventListener('DOMContentLoaded', function () {
     busy = true;
     clearStatus(statusEl);
     setChoicesDisabled(true);
-    post('/decision', { requestId: requestId, decision: decision, scopes: scopes })
+    var body = { requestId: requestId, decision: decision, scopes: scopes };
+    if (decision === 'allow') body.duration = selectedDuration();
+    post('/decision', body)
       .then(function (result) {
         if (result.status === 200 && result.data && result.data.redirect) {
           if (expiryTimer) window.clearTimeout(expiryTimer);

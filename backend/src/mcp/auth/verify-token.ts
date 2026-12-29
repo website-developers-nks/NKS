@@ -25,6 +25,11 @@ export interface McpContextBase {
   clientId: string;
   clientName: string;
   expiresAt: Date;
+  connectionExpiresAt?: Date;
+}
+
+export function grantExpired(grant: { expiresAt?: Date | null }, now: Date): boolean {
+  return !!grant.expiresAt && grant.expiresAt.getTime() <= now.getTime();
 }
 
 export function resolveNow(options: McpAuthOptions): Date {
@@ -81,6 +86,7 @@ export async function verifyToken(token: string, options: McpAuthOptions = {}): 
 
   const grant = await McpGrant.findById(record.grant);
   if (!grant || grant.revokedAt) throw new InvalidTokenError('This AI connection has been revoked');
+  if (grantExpired(grant, now)) throw new InvalidTokenError('This AI connection has expired. Reconnect from your AI app.');
   if (String(grant.admin) !== String(record.admin) || grant.clientId !== record.clientId) {
     throw new InvalidTokenError('Invalid access token');
   }
@@ -104,5 +110,6 @@ export async function verifyToken(token: string, options: McpAuthOptions = {}): 
     clientId: record.clientId,
     clientName: grant.clientName,
     expiresAt: record.expiresAt,
+    connectionExpiresAt: grant.expiresAt ?? undefined,
   };
 }

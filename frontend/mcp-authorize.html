@@ -17,11 +17,11 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap">
 
-  <link rel="stylesheet" href="css/styles.css?v=1798535976">
-  <link rel="stylesheet" href="css/accessibility.css?v=1798535976">
+  <link rel="stylesheet" href="css/styles.css?v=1798547102">
+  <link rel="stylesheet" href="css/accessibility.css?v=1798547102">
 
-  <link rel="stylesheet" href="css/admin.css?v=1798535976">
-  <script src="js/mcp-authorize.js?v=1798535976"></script>
+  <link rel="stylesheet" href="css/admin.css?v=1798547102">
+  <script src="js/mcp-authorize.js?v=1798547102"></script>
 </head>
 <body>
   <div id="particles-bg"></div>
@@ -164,6 +164,17 @@
           <dd id="mcpa-admin-group"></dd>
         </dl>
 
+        <fieldset class="mcpa-duration" id="mcpa-duration" aria-describedby="mcpa-duration-desc">
+          <legend class="mcpa-duration-legend">Keep connected for</legend>
+          <div class="mcpa-duration-options">
+            <label class="mcpa-duration-option"><input type="radio" name="mcpa-duration" value="1h"><span>1 hour</span></label>
+            <label class="mcpa-duration-option"><input type="radio" name="mcpa-duration" value="1d" checked><span>1 day</span></label>
+            <label class="mcpa-duration-option"><input type="radio" name="mcpa-duration" value="7d"><span>7 days</span></label>
+            <label class="mcpa-duration-option"><input type="radio" name="mcpa-duration" value="30d"><span>30 days</span></label>
+          </div>
+          <p class="mcpa-choice-desc" id="mcpa-duration-desc">After this time the app is disconnected and you need to connect it again. You can disconnect it sooner from the admin dashboard.</p>
+        </fieldset>
+
         <div class="mcpa-choices" role="group" aria-labelledby="mcpa-consent-title">
           <button type="button" class="form-submit" id="mcpa-allow-read" aria-describedby="mcpa-allow-read-desc">Allow read-only</button>
           <p class="mcpa-choice-desc" id="mcpa-allow-read-desc">The app can look up users, groups, onboarding status, sent emails, notifications and audit logs that your group can see.</p>
@@ -218,8 +229,8 @@
     </div>
   </footer>
 
-  <script src="js/vendor/three.min.js?v=1798535976"></script>
-  <script src="js/bundle-b.js?v=1798535976"></script>
+  <script src="js/vendor/three.min.js?v=1798547102"></script>
+  <script src="js/bundle-b.js?v=1798547102"></script>
 
 </body>
 </html>

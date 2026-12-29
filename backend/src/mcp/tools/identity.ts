@@ -4,7 +4,7 @@ import { PERMISSION_LABELS, PermissionGroup } from '../../db/models/permission-g
 import { hasAnyPermission } from '../../services/admin/actor';
 import { McpContext } from '../context';
 import { ToolDef, defineTool, toolVisible } from '../tool-registry';
-import { READ_ONLY, fullName } from './common';
+import { READ_ONLY, dateIST, fullName, maybeDateIST, toDateIST } from './common';
 
 function unavailableReason(def: ToolDef, ctx: McpContext): string {
   const reasons: string[] = [];
@@ -35,6 +35,9 @@ export function createWhoamiTool(catalog: () => ToolDef[]): ToolDef {
       permissions: z.array(z.object({ key: z.string(), label: z.string() })),
       scopes: z.array(z.string()).describe('admin.read allows reading; admin.write allows changes and sending.'),
       client: z.string().describe('Name of the AI client this connection belongs to.'),
+      connectionExpiresAt: dateIST
+        .nullable()
+        .describe('When this connection ends. After that the admin must reconnect from the AI app. Null means no end time is set.'),
       tools: z.object({
         available: z.array(z.object({ name: z.string(), title: z.string() })),
         unavailable: z.array(z.object({ name: z.string(), title: z.string(), reason: z.string() })),
@@ -60,12 +63,16 @@ export function createWhoamiTool(catalog: () => ToolDef[]): ToolDef {
         permissions,
         scopes: ctx.scopes,
         client: ctx.clientName,
+        connectionExpiresAt: maybeDateIST(ctx.connectionExpiresAt),
         tools: { available, unavailable },
       };
       const lines = [
         `Acting for ${name} <${ctx.admin.email}> through ${ctx.clientName}.`,
         `Permission group: ${group?.name ?? 'none'}. Permissions: ${permissions.map((p) => p.label).join(', ') || 'none'}.`,
         `Scopes: ${ctx.scopes.join(', ')}.`,
+        ctx.connectionExpiresAt
+          ? `Connection expires: ${toDateIST(ctx.connectionExpiresAt).ist}. After that, ask the admin to reconnect.`
+          : 'Connection expires: no end time set.',
         `Available tools: ${available.map((tool) => tool.name).join(', ')}.`,
       ];
       if (unavailable.length) {

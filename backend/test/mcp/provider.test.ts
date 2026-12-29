@@ -132,7 +132,7 @@ before(async () => {
 beforeEach(async () => {
   await PermissionGroup.updateOne({ _id: groupId }, { permissions: [Permission.UseAiConnector, Permission.ManageUsers] });
   await User.updateOne({ _id: admin._id }, { isAdmin: true, permissionGroup: groupId });
-  await McpGrant.updateOne({ _id: grant._id }, { $unset: { revokedAt: 1 } });
+  await McpGrant.updateOne({ _id: grant._id }, { $unset: { revokedAt: 1, expiresAt: 1, duration: 1 } });
 });
 
 after(async () => {
@@ -478,4 +478,69 @@ test('verifyToken and verifyAccessToken narrow scopes to the grant current scope
   } finally {
     await McpGrant.updateOne({ _id: grant._id }, { scopes: ['admin.read', 'admin.write'] });
   }
+});
+
+async function grantExpiringIn(seconds: number): Promise<IMcpGrant> {
+  await McpGrant.updateOne({ _id: grant._id }, { $set: { expiresAt: new Date(clock.getTime() + seconds * 1000), duration: '1d' } });
+  return (await McpGrant.findById(grant._id))!;
+}
+
+test('tokens never outlive the connection: access and refresh expiry are capped at the grant expiry', async () => {
+  const short = await grantExpiringIn(1800);
+  const tokens = await issueTokens(short, ['admin.read'], undefined, { now, config });
+  assert.equal(tokens.expires_in, 1800);
+  const access = await McpToken.findOne({ hash: sha256(tokens.access_token) }).lean();
+  const refresh = await McpToken.findOne({ hash: sha256(tokens.refresh_token!) }).lean();
+  assert.equal(access?.expiresAt.getTime(), clock.getTime() + 1800_000);
+  assert.equal(refresh?.expiresAt.getTime(), clock.getTime() + 1800_000);
+
+  const week = await grantExpiringIn(7 * 24 * 3600);
+  const longer = await issueTokens(week, ['admin.read'], undefined, { now, config });
+  assert.equal(longer.expires_in, 3600);
+  const longAccess = await McpToken.findOne({ hash: sha256(longer.access_token) }).lean();
+  const longRefresh = await McpToken.findOne({ hash: sha256(longer.refresh_token!) }).lean();
+  assert.equal(longAccess?.expiresAt.getTime(), clock.getTime() + 3600_000);
+  assert.equal(longRefresh?.expiresAt.getTime(), clock.getTime() + 7 * 24 * 3600_000);
+});
+
+test('code exchange caps expires_in at the grant expiry and refuses an expired grant', async () => {
+  await grantExpiringIn(600);
+  const code = await newCode(['admin.read']);
+  const tokens = await provider.exchangeAuthorizationCode(client, code, undefined, REDIRECT, config.resourceUrl);
+  assert.equal(tokens.expires_in, 600);
+
+  const late = await newCode(['admin.read']);
+  await McpGrant.updateOne({ _id: grant._id }, { $set: { expiresAt: new Date(clock.getTime() - 1000) } });
+  await assert.rejects(provider.exchangeAuthorizationCode(client, late, undefined, REDIRECT), isError(InvalidGrantError));
+});
+
+test('after the connection expires access tokens are rejected and refresh fails with invalid_grant', async () => {
+  const day = await grantExpiringIn(24 * 3600);
+  const first = await issueTokens(day, ['admin.read'], undefined, { now, config });
+  await verifyToken(first.access_token, { now, config });
+  advance(23 * 3600 + 1800);
+  const second = await provider.exchangeRefreshToken(client, first.refresh_token!);
+  assert.equal(second.expires_in, 1800);
+  const context = await verifyToken(second.access_token, { now, config });
+  assert.equal(context.connectionExpiresAt?.getTime(), day.expiresAt!.getTime());
+
+  await McpToken.updateOne({ hash: sha256(second.access_token) }, { $set: { expiresAt: new Date(clock.getTime() + 3600_000) } });
+  await McpToken.updateOne({ hash: sha256(second.refresh_token!) }, { $set: { expiresAt: new Date(clock.getTime() + 3600_000) } });
+  advance(1800);
+  await assert.rejects(verifyToken(second.access_token, { now, config }), (err: unknown) => {
+    assert.ok(err instanceof InvalidTokenError);
+    assert.match((err as Error).message, /expired/i);
+    return true;
+  });
+  await assert.rejects(provider.exchangeRefreshToken(client, second.refresh_token!), isError(InvalidGrantError));
+});
+
+test('grants without expiresAt are treated as not expired', async () => {
+  const tokens = await issueTokens(grant, ['admin.read'], undefined, { now, config });
+  assert.equal(tokens.expires_in, 3600);
+  const context = await verifyToken(tokens.access_token, { now, config });
+  assert.equal(context.connectionExpiresAt, undefined);
+  advance(3000);
+  const next = await provider.exchangeRefreshToken(client, tokens.refresh_token!);
+  assert.equal(next.expires_in, 3600);
 });

@@ -8,6 +8,8 @@ export interface IMcpGrant extends Document {
   revokedAt?: Date;
   revokedBy?: Types.ObjectId;
   lastUsedAt?: Date;
+  expiresAt?: Date;
+  duration?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -21,6 +23,8 @@ const McpGrantSchema = new Schema<IMcpGrant>(
     revokedAt: { type: Date },
     revokedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     lastUsedAt: { type: Date },
+    expiresAt: { type: Date },
+    duration: { type: String },
   },
   { timestamps: true },
 );

@@ -5,6 +5,7 @@ import { McpGrant } from '../../db/models/mcp-grant.model';
 import { McpToken } from '../../db/models/mcp-token.model';
 import { AuditAction } from '../../db/models/audit-log.model';
 import { AuditActor, adminActor, recordAudit } from '../audit-log.service';
+import { grantExpired } from '../../mcp/auth/verify-token';
 import { AdminActor, ServiceError, assertPermission, hasAnyPermission } from './actor';
 
 export interface AiGrantItem {
@@ -13,6 +14,8 @@ export interface AiGrantItem {
   scopes: string[];
   createdAt: Date;
   lastUsedAt: Date | null;
+  expiresAt: Date | null;
+  expired: boolean;
 }
 
 export interface AiGrantWithAdmin extends AiGrantItem {
@@ -31,15 +34,18 @@ interface GrantRow {
   scopes?: string[];
   createdAt: Date;
   lastUsedAt?: Date;
+  expiresAt?: Date;
 }
 
-function toItem(grant: GrantRow): AiGrantItem {
+function toItem(grant: GrantRow, now: Date): AiGrantItem {
   return {
     id: String(grant._id),
     clientName: grant.clientName,
     scopes: grant.scopes ?? [],
     createdAt: grant.createdAt,
     lastUsedAt: grant.lastUsedAt ?? null,
+    expiresAt: grant.expiresAt ?? null,
+    expired: grantExpired(grant, now),
   };
 }
 
@@ -52,7 +58,8 @@ export async function listMyGrants(actor: AdminActor): Promise<AiGrantItem[]> {
   const grants = await McpGrant.find({ admin: actor.admin._id, revokedAt: { $exists: false } })
     .sort({ createdAt: -1, _id: -1 })
     .lean();
-  return grants.map(toItem);
+  const now = new Date();
+  return grants.map((grant) => toItem(grant, now));
 }
 
 export async function listAllGrants(actor: AdminActor): Promise<AiGrantWithAdmin[]> {
@@ -61,10 +68,11 @@ export async function listAllGrants(actor: AdminActor): Promise<AiGrantWithAdmin
     .populate<{ admin: IUser | null }>('admin', 'firstName lastName email')
     .sort({ createdAt: -1, _id: -1 })
     .lean();
+  const now = new Date();
   return grants.map((grant) => {
     const owner = grant.admin as unknown as (IUser & { _id: unknown }) | null;
     return {
-      ...toItem(grant as unknown as GrantRow),
+      ...toItem(grant as unknown as GrantRow, now),
       admin: owner ? { id: String(owner._id), name: fullName(owner), email: owner.email } : null,
     };
   });

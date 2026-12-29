@@ -156,11 +156,27 @@ test('whoami on a read-only grant lists permission labels and only read tools', 
   assert.deepEqual(labels, ['Email Users', 'Manage Users', 'Use AI connector']);
   assert.deepEqual(me.scopes, ['admin.read']);
   assert.equal(me.client, 'Claude');
+  assert.equal(me.connectionExpiresAt, null);
   const available = me.tools.available.map((t: { name: string }) => t.name).sort();
   assert.deepEqual(available, [...ALL_READ_TOOLS].sort());
   const unavailable = new Map(me.tools.unavailable.map((t: { name: string; reason: string }) => [t.name, t.reason]));
   for (const name of [...WRITE_TOOLS, ...EMAIL_WRITE_TOOLS]) assert.match(String(unavailable.get(name)), /admin\.write/);
   assert.ok(!JSON.stringify(me).includes('dash-key-ada'));
+});
+
+test('whoami shows when the connection expires', async () => {
+  const expiresAt = new Date(Date.UTC(2027, 0, 2, 4, 0, 0));
+  await McpGrant.updateOne({ _id: ritaGrant._id }, { $set: { expiresAt, duration: '7d' } });
+  try {
+    const client = await connect(ritaGrant, ['admin.read']);
+    const me = await ok(client, 'whoami');
+    assert.equal(me.connectionExpiresAt.iso, expiresAt.toISOString());
+    assert.match(me.connectionExpiresAt.ist, /IST/);
+    const result = await call(client, 'whoami');
+    assert.match(JSON.stringify(result.content), /Connection expires/);
+  } finally {
+    await McpGrant.updateOne({ _id: ritaGrant._id }, { $unset: { expiresAt: 1, duration: 1 } });
+  }
 });
 
 test('whoami explains missing permissions for an admin without user permissions', async () => {
