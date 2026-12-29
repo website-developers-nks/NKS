@@ -411,6 +411,36 @@ test('empty extraContent is treated as absent and does not break the preview', a
   assert.equal(preview.preview.subject, 'Cara Carter | Complete your onboarding - NK Securities Research');
 });
 
+test('invite preview lists what it will not include, and the description says to ask first', async () => {
+  const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
+  const description = String((await client.listTools()).tools.find((tool) => tool.name === 'preview_onboarding_invite')?.description);
+  assert.match(description, /ask the user about the optional items/);
+  assert.match(description, /extra message, custom subject, CC, BCC/);
+  assert.match(description, /read out notIncluded and ask the user to confirm/);
+
+  const dashboardOnly = [
+    'No documents or attachments (attach them in the dashboard if needed)',
+    'No custom questions (set them up in the dashboard if needed)',
+    'No Google Sheet or Drive sync (set it up in the dashboard if needed)',
+  ];
+  const minimalResult = await call(client, 'preview_onboarding_invite', inviteArgs(cara, { extraContent: undefined, title: undefined }));
+  assert.ok(!minimalResult.isError, text(minimalResult));
+  const minimal = minimalResult.structuredContent as Structured;
+  assert.deepEqual(minimal.notIncluded, [
+    ...dashboardOnly,
+    'No extra message',
+    'Default subject: Cara Carter | Complete your onboarding - NK Securities Research',
+    'No CC',
+    'No BCC',
+  ]);
+  assert.ok(text(minimalResult).includes('Not included (point these out and ask the user to confirm this is fine):'));
+  assert.ok(text(minimalResult).includes('- No documents or attachments (attach them in the dashboard if needed)'));
+  assert.ok(text(minimalResult).endsWith(CONFIRM_LINE));
+
+  const full = await ok(client, 'preview_onboarding_invite', inviteArgs(cara, { cc: ['hr@x.com'], bcc: ['audit@x.com'] }));
+  assert.deepEqual(full.notIncluded, dashboardOnly);
+});
+
 test('the 21st send in an hour is refused with send_quota and the token stays usable', async () => {
   await McpUsage.deleteMany({});
   await McpUsage.create({ key: sendKey(olga), count: 19, expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000) });

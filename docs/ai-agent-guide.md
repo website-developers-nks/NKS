@@ -45,16 +45,17 @@ The admin's permissions are re-read on every call. If they lose a permission, th
 ## 3. Ground rules
 
 1. **Preview, show, confirm, then send.** Every email, onboarding invite and reminder needs a `preview_*` call first. Show the preview to the user, wait for a clear yes, then call the matching `send_*` tool with the `confirmationToken`. Never make up a token and never treat your own judgement as the user's yes.
-2. **Resolve names to ids first.** Use `search_users`, `list_user_groups` or `get_user_group` before acting. Do not guess ids.
-3. **Ask before destructive steps.** Ask before `remove_group_member`, `cancel_scheduled_email`, and `set_group_fields` when it would remove fields (that also removes those fields' values).
-4. **Things you cannot see or do.** Send the user to the dashboard for:
+2. **Ask about optional items before the preview, and point out what is left out.** Before a `preview_*` call, ask the user about the optional items listed in that tool's description (for example extra message, custom subject, CC, BCC, subtitle, schedule) unless they already said. Every preview returns `notIncluded`: plain sentences such as "No documents or attachments (attach them in the dashboard if needed)" or "No CC". Read them out with the preview and get an explicit yes that this is fine before sending.
+3. **Resolve names to ids first.** Use `search_users`, `list_user_groups` or `get_user_group` before acting. Do not guess ids.
+4. **Ask before destructive steps.** Ask before `remove_group_member`, `cancel_scheduled_email`, and `set_group_fields` when it would remove fields (that also removes those fields' values).
+5. **Things you cannot see or do.** Send the user to the dashboard for:
    - onboarding answers and onboarding documents (or their names), onboarding links and keys, OTPs and passwords;
    - attachments (add them in the dashboard);
    - deleting users, creating admins, changing permissions or permission groups, changing passwords, expiring onboardings;
    - Google Sheets, Drive or Slack settings.
-5. **Missing tools.** Only the tools this admin may use are listed. If a tool is missing, either their permission group does not allow it or the connection is read-only. Call `whoami` to see which and why.
-6. **Times.** Dates come back as `{ "iso": "<UTC>", "ist": "<India time>" }`. Show the IST value to the user. A `sendAt` must include a timezone offset, for example `2027-01-05T09:30:00+05:30`; a time without an offset is refused (`send_at_timezone`). A date-only filter such as `2026-12-29` means that whole day in IST.
-7. **Paging.** List tools take `limit` (default 25, max 100) and `cursor`. When a result has `nextCursor`, more results exist: call again with `cursor` set to it.
+6. **Missing tools.** Only the tools this admin may use are listed. If a tool is missing, either their permission group does not allow it or the connection is read-only. Call `whoami` to see which and why.
+7. **Times.** Dates come back as `{ "iso": "<UTC>", "ist": "<India time>" }`. Show the IST value to the user. A `sendAt` must include a timezone offset, for example `2027-01-05T09:30:00+05:30`; a time without an offset is refused (`send_at_timezone`). A date-only filter such as `2026-12-29` means that whole day in IST.
+8. **Paging.** List tools take `limit` (default 25, max 100) and `cursor`. When a result has `nextCursor`, more results exist: call again with `cursor` set to it.
 
 ## 4. Tools
 
@@ -103,12 +104,16 @@ The server offers four ready-made prompts, shown only when you have the tools th
 
 ### The flow
 
-1. Call the `preview_*` tool.
+1. Ask the user about the optional items the preview tool lists, unless they already said:
+   - onboarding invite: extra message, custom subject, CC, BCC (documents/attachments, custom questions and Google Sheet/Drive sync are only possible in the dashboard);
+   - email to a person or group: CC, BCC, subtitle, a scheduled time, and per-member CC for separate group emails (attachments are only possible in the dashboard).
+2. Call the `preview_*` tool.
    - It runs every check a real send would run.
    - It renders the email exactly as it will go out: subject, recipients, CC/BCC, body, schedule in IST, and the thread it replies to.
+   - It returns `notIncluded`, a list of plain sentences naming what the email will not include (for an invite always no documents or attachments, no custom questions, no Google Sheet or Drive sync; plus, when they apply, "No extra message", "Default subject: ...", "No CC", "No BCC". For emails always no attachments; plus "No CC", "No BCC", "No subtitle", "No per-member CC", "Sends right after confirmation (not scheduled)" when they apply). The same lines appear in the text result under "Not included".
    - It returns a `confirmationToken`, valid once, for 15 minutes.
-2. Show the user the subject, the recipients, the body (or a faithful summary) and when it will be sent.
-3. When the user says yes, call the matching `send_*` tool with only the token. Content cannot be changed at this step. To change anything, run the preview again and confirm again.
+3. Show the user the subject, the recipients, the body (or a faithful summary), when it will be sent, and the `notIncluded` list. Ask them to confirm that what is left out is fine.
+4. When the user says yes, call the matching `send_*` tool with only the token. Content cannot be changed at this step. To change anything, run the preview again and confirm again.
 
 ### Writing the email
 
@@ -194,6 +199,14 @@ Plus the send-specific reasons in section 5.
 
 **"Remind everyone pending to finish onboarding."**
 Use the `remind_pending_onboardings` prompt, or `list_onboardings`, then for each person `preview_onboarding_reminder`. Show the list, get one clear yes for each send (or for the batch, if the user explicitly approves the batch), then `send_onboarding_reminder` per token. Mind the 20 sends per hour.
+
+**"Here is a CSV of new joiners, onboard them."**
+1. Ask once, up front, for the details shared by all rows unless the CSV has them: company, location, department, employment type, link expiry, and the optional items (extra message, custom subject, CC, BCC). Remind the user that documents/attachments, custom questions and Google Sheet/Drive sync are not possible here.
+2. For each row, `search_users` by email. If the person exists, use them and flag it (skip them if `search_users` shows their latest onboarding is already pending or completed, unless the user says otherwise). If not, `create_user` with email, first name and last name.
+3. For each person, `preview_onboarding_invite`. Show the list of previews (name, email, subject, expiry) with the `notIncluded` lines, which are the same for every row unless the inputs differ.
+4. Get the user's explicit yes for the batch, then call `send_onboarding_invite` once per person, each with its own token.
+5. At most 20 invites go out per hour. On `send_quota`, stop and continue later with the same tokens. Tokens last only 15 minutes, so for a long list preview the next batch only when you are ready to send it, and confirm each batch.
+6. Report per row: created, existing (skipped or reused), invited, failed (with the reason).
 
 **Send timed out.**
 Call the same `send_*` tool with the same token. Do not preview again.

@@ -21,6 +21,7 @@ export function buildInstructions(ctx: McpContext): string {
   return [
     `You are acting for ${adminName(ctx)} on the NK Securities admin dashboard. Every action is logged under their name, marked as done through ${ctx.clientName}.`,
     'Before any email, invite or reminder: call the matching preview_* tool, show the preview to the user, and only call the send tool after the user explicitly agrees. Never invent the confirmation.',
+    'Before any preview, ask the user about the optional items listed in that preview tool\'s description (unless they already said); when showing the preview, read out its notIncluded list (e.g. "no documents attached") and get an explicit yes that this is fine before sending.',
     'Onboarding answers and documents are not available here; send the user to the dashboard for them.',
     'Attachments must be added in the dashboard.',
     'Use search_users or get_user_group to resolve names to ids before acting.',

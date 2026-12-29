@@ -24,7 +24,10 @@ import {
   PREVIEW_ANNOTATIONS,
   READ_ONLY,
   SEND_ANNOTATIONS,
+  askOptionalFirst,
   confirmationShape,
+  notIncludedLines,
+  notIncludedShape,
   confirmationTokenInput,
   cursor,
   dateIST,
@@ -144,6 +147,31 @@ function renderedLines(rendered: RenderedEmail): string[] {
 
 function emailTextBlock(rendered: RenderedEmail): string[] {
   return ['--- Email text ---', rendered.text.trim(), '--- End of email ---'];
+}
+
+const NO_ATTACHMENTS = 'No attachments (add them in the dashboard if needed)';
+
+function scheduleNotIncluded(scheduledAt: string | undefined): string[] {
+  return scheduledAt ? [] : ['Sends right after confirmation (not scheduled)'];
+}
+
+function userEmailNotIncluded(prepared: PreparedUserEmail): string[] {
+  const items = [NO_ATTACHMENTS];
+  if (!prepared.email.cc?.length) items.push('No CC');
+  if (!prepared.email.bcc?.length) items.push('No BCC');
+  if (!prepared.email.subtitle?.trim()) items.push('No subtitle');
+  items.push(...scheduleNotIncluded(prepared.email.scheduledAt));
+  return items;
+}
+
+function groupEmailNotIncluded(prepared: PreparedGroupEmail, memberCcGiven: boolean): string[] {
+  const items = [NO_ATTACHMENTS];
+  if (!prepared.compose.cc?.length) items.push('No CC');
+  if (!prepared.compose.bcc?.length) items.push(prepared.addressing === 'bcc' ? 'No extra BCC besides the members' : 'No BCC');
+  if (prepared.mode === 'separate' && !memberCcGiven) items.push('No per-member CC');
+  if (!prepared.compose.subtitle?.trim()) items.push('No subtitle');
+  items.push(...scheduleNotIncluded(prepared.compose.scheduledAt));
+  return items;
 }
 
 function bodyInput(input: { body?: string; templateId?: string }) {
@@ -573,7 +601,8 @@ export const previewEmailToUserTool = defineTool({
     'body is Markdown, converted and cleaned exactly like the dashboard composer; placeholders like {{firstName}} are filled in.',
     'To continue a conversation, give replyToEmailId or replyToOnboardingId from list_conversations: the subject becomes "Re: ..." and the email is threaded.',
     `sendAt schedules it (ISO 8601 with an offset, e.g. ${SEND_AT_EXAMPLE}); the preview shows the time in IST. Attachments cannot be added here; use the dashboard for those.`,
-    'Returns the rendered email, recipients, schedule and a confirmationToken valid for 15 minutes. Show the preview to the user, and only after they agree call send_email_to_user with the token.',
+    'Returns the rendered email, recipients, schedule, notIncluded and a confirmationToken valid for 15 minutes. Show the preview to the user, and only after they agree call send_email_to_user with the token.',
+    askOptionalFirst('CC, BCC, subtitle, a scheduled send time; and remind them that attachments are not possible here'),
   ].join(' '),
   scope: 'admin.write',
   anyOf: EMAIL,
@@ -588,6 +617,7 @@ export const previewEmailToUserTool = defineTool({
     recipients: recipientsOutput,
     schedule: scheduleOutput,
     userId: z.string(),
+    ...notIncludedShape,
     ...confirmationShape,
   },
   annotations: PREVIEW_ANNOTATIONS,
@@ -606,11 +636,13 @@ export const previewEmailToUserTool = defineTool({
       onboardingId: input.replyToOnboardingId,
     });
     const { confirmationToken, expiresAt } = await createConfirmation(ctx, 'send_email_to_user', prepared);
+    const notIncluded = userEmailNotIncluded(prepared);
     const structured = {
       preview: previewOf(prepared.rendered),
       recipients: recipientsOf(prepared.rendered),
       schedule: maybeDateIST(prepared.email.scheduledAt),
       userId: prepared.userId,
+      notIncluded,
       confirmationToken,
       expiresAt: toDateIST(expiresAt),
     };
@@ -618,6 +650,7 @@ export const previewEmailToUserTool = defineTool({
       `Email preview for ${addressText(prepared.recipient)}. Nothing has been sent.`,
       ...renderedLines(prepared.rendered),
       scheduleLine(prepared.email.scheduledAt),
+      ...notIncludedLines(notIncluded),
       ...emailTextBlock(prepared.rendered),
       `The confirmation token expires at ${toDateIST(expiresAt).ist}.`,
       CONFIRM_LINE,
@@ -745,8 +778,9 @@ export const previewGroupEmailTool = defineTool({
     'onlyMembers limits it to some members (user ids or emails), e.g. only those who have not submitted their onboarding; people whose accounts no longer exist are listed in skippedMembers.',
     'replyToId (an id from list_sent_emails for this group) sends it as a reply in the earlier thread; members without a thread get a new email (unthreaded).',
     `sendAt schedules it (ISO 8601 with an offset, e.g. ${SEND_AT_EXAMPLE}); the preview shows the time in IST. Attachments cannot be added here; use the dashboard for those.`,
-    'Returns the recipient list with each one\'s CC, one rendered sample, thread counts and a confirmationToken valid for 15 minutes.',
+    'Returns the recipient list with each one\'s CC, one rendered sample, thread counts, notIncluded and a confirmationToken valid for 15 minutes.',
     'Show the preview to the user, and only after they agree call send_group_email with the token.',
+    askOptionalFirst('CC, BCC, per-member CC in separate mode, subtitle, a scheduled send time; and remind them that attachments are not possible here'),
   ].join(' '),
   scope: 'admin.write',
   anyOf: EMAIL,
@@ -789,6 +823,7 @@ export const previewGroupEmailTool = defineTool({
     threaded: z.number().int().optional().describe('Replies only: members whose email continues the earlier thread.'),
     unthreaded: z.number().int().optional().describe('Replies only: members who get a new email because they have no thread.'),
     schedule: scheduleOutput,
+    ...notIncludedShape,
     ...confirmationShape,
   },
   annotations: PREVIEW_ANNOTATIONS,
@@ -814,6 +849,7 @@ export const previewGroupEmailTool = defineTool({
       .catch(explainNotMembers);
     const { confirmationToken, expiresAt } = await createConfirmation(ctx, 'send_group_email', prepared);
     const skippedMembers = prepared.skippedMembers ?? [];
+    const notIncluded = groupEmailNotIncluded(prepared, Boolean(memberCc && Object.keys(memberCc).length));
     const structured: Record<string, unknown> = {
       groupId: prepared.groupId,
       groupName: prepared.groupName,
@@ -823,6 +859,7 @@ export const previewGroupEmailTool = defineTool({
       skippedMembers,
       sample: { ...previewOf(prepared.sample), ...recipientsOf(prepared.sample) },
       schedule: maybeDateIST(prepared.compose.scheduledAt),
+      notIncluded,
       confirmationToken,
       expiresAt: toDateIST(expiresAt),
     };
@@ -849,6 +886,7 @@ export const previewGroupEmailTool = defineTool({
       );
     }
     lines.push(scheduleLine(prepared.compose.scheduledAt));
+    lines.push(...notIncludedLines(notIncluded));
     lines.push(prepared.mode === 'separate' ? 'Sample (first member):' : 'The email:');
     lines.push(...renderedLines(prepared.sample), ...emailTextBlock(prepared.sample));
     lines.push(`The confirmation token expires at ${toDateIST(expiresAt).ist}.`, CONFIRM_LINE);

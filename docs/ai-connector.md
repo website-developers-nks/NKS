@@ -80,6 +80,8 @@ Every email, onboarding invite and reminder is a two-step call:
 1. A `preview_*` tool checks everything a send would check, renders the email exactly as it will go out (subject, recipients, CC/BCC, body, schedule in IST, thread), and returns a confirmation token valid for **15 minutes**.
 2. The AI must show you the preview and call the matching `send_*` tool with that token only after you agree. The send uses what was previewed; the AI cannot change it in between. A token works once. If a send times out and the AI retries with the same token, it gets the first result back; no second email goes out.
 
+Before a preview the AI asks you about optional items (extra message, subject, CC, BCC, subtitle, schedule). Each preview also lists what will **not** be included (for example "No documents or attachments", "No CC"), and the AI reads that out and waits for your yes.
+
 If the group changed after the preview (someone removed or added), the send refuses and names the people affected. Preview again.
 
 `cancel_scheduled_email` has no token (it stops a send rather than causing one), but the AI is told to ask you first.

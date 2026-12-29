@@ -146,6 +146,24 @@ export function sendRules(checkWhere: string): string {
 export const SEND_ANNOTATIONS: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true };
 export const PREVIEW_ANNOTATIONS: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 
+export const notIncludedShape = {
+  notIncluded: z
+    .array(z.string())
+    .describe('Plain sentences naming what this email will NOT include. Read them out to the user and get an explicit yes that this is fine before calling the send tool.'),
+};
+
+export function notIncludedLines(items: string[]): string[] {
+  if (!items.length) return [];
+  return ['Not included (point these out and ask the user to confirm this is fine):', ...items.map((item) => `- ${item}`)];
+}
+
+export function askOptionalFirst(fields: string): string {
+  return [
+    `Before calling this, ask the user about the optional items (${fields}) unless they already said what they want; do not silently leave them out.`,
+    'When showing the preview, read out notIncluded and ask the user to confirm that is fine before calling the send tool.',
+  ].join(' ');
+}
+
 export const confirmationShape = {
   confirmationToken: z.string().describe('Pass to the matching send tool after the user confirms. Valid once, for 15 minutes.'),
   expiresAt: dateIST.describe('When the confirmation token stops working.'),

@@ -21,7 +21,10 @@ import {
   PREVIEW_ANNOTATIONS,
   READ_ONLY,
   SEND_ANNOTATIONS,
+  askOptionalFirst,
   confirmationShape,
+  notIncludedLines,
+  notIncludedShape,
   sendMeta,
   sendRules,
   cursor,
@@ -264,6 +267,19 @@ export const getOnboardingProgressTool = defineTool({
   },
 });
 
+function inviteNotIncluded(prepared: PreparedInvite): string[] {
+  const items = [
+    'No documents or attachments (attach them in the dashboard if needed)',
+    'No custom questions (set them up in the dashboard if needed)',
+    'No Google Sheet or Drive sync (set it up in the dashboard if needed)',
+  ];
+  if (!prepared.invite.extraContentMarkdown?.trim() && !prepared.invite.extraContentHtml?.trim()) items.push('No extra message');
+  if (!prepared.invite.title?.trim()) items.push(`Default subject: ${prepared.rendered.subject}`);
+  if (!prepared.rendered.cc.length) items.push('No CC');
+  if (!prepared.rendered.bcc.length) items.push('No BCC');
+  return items;
+}
+
 interface PreviewInviteInput {
   userId?: string;
   email?: string;
@@ -288,6 +304,7 @@ export const previewOnboardingInviteTool = defineTool({
     'Prepare an onboarding invite email for one person and show exactly how it will look, without sending anything or creating the onboarding.',
     'The personal link is shown as [personal onboarding link]: the real link is created only when send_onboarding_invite is called.',
     'extraContent is optional Markdown added to the email (like the dashboard composer). Attachments, Google Sheet/Drive sync and custom questions must be set up in the dashboard.',
+    askOptionalFirst('extra message, custom subject, CC, BCC; and remind them that documents/attachments, custom questions and Google Sheet/Drive sync are not possible here'),
     'Returns the rendered email, recipients and a confirmationToken valid for 15 minutes. Show the preview to the user, and only after they agree call send_onboarding_invite with the token.',
     'Use search_users to find the person, or create_user if they do not exist yet.',
   ].join(' '),
@@ -326,6 +343,7 @@ export const previewOnboardingInviteTool = defineTool({
       expiresAt: dateIST,
       title: z.string().optional(),
     }),
+    ...notIncludedShape,
     ...confirmationShape,
   },
   annotations: previewAnnotations,
@@ -354,10 +372,12 @@ export const previewOnboardingInviteTool = defineTool({
       expiresAt: toDateIST(prepared.invite.expirationDate),
     };
     if (prepared.invite.title) invite.title = prepared.invite.title;
+    const notIncluded = inviteNotIncluded(prepared);
     const structured = {
       preview: previewOf(prepared.rendered),
       recipients: recipientsOf(prepared.rendered),
       invite,
+      notIncluded,
       confirmationToken,
       expiresAt: toDateIST(expiresAt),
     };
@@ -368,6 +388,7 @@ export const previewOnboardingInviteTool = defineTool({
       [
         `Company: ${prepared.invite.company}, location: ${prepared.invite.location}, department: ${prepared.invite.department}, type: ${prepared.invite.employmentType}`,
         `Link expires: ${toDateIST(prepared.invite.expirationDate).ist}`,
+        ...notIncludedLines(notIncluded),
       ],
     );
     return { structured, summary, targetIds: [prepared.userId] };

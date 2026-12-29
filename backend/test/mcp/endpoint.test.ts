@@ -246,6 +246,7 @@ test('initialize returns nks-admin with instructions naming the admin', async ()
   const instructions = client.getInstructions() ?? '';
   assert.match(instructions, /Ada Admin/);
   assert.match(instructions, /preview_/);
+  assert.match(instructions, /read out its notIncluded list/);
   const tools = await client.listTools();
   assert.ok(tools.tools.some((tool) => tool.name === 'whoami'));
   assert.ok(tools.tools.every((tool) => tool.annotations?.readOnlyHint === true));

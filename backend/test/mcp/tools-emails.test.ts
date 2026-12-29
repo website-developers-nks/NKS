@@ -267,6 +267,80 @@ test('a failed preview writes exactly one failure audit without body or argument
   }
 });
 
+test('email previews list what they will not include, and the descriptions say to ask first', async () => {
+  const client = await connect(emmaGrant);
+  const tools = new Map((await client.listTools()).tools.map((tool) => [tool.name, tool]));
+  for (const name of ['preview_email_to_user', 'preview_group_email']) {
+    const description = String(tools.get(name)?.description);
+    assert.match(description, /ask the user about the optional items \(CC, BCC/);
+    assert.match(description, /attachments are not possible here/);
+    assert.match(description, /read out notIncluded and ask the user to confirm/);
+  }
+  assert.match(String(tools.get('preview_group_email')?.description), /per-member CC/);
+
+  const minimalResult = await call(client, 'preview_email_to_user', { userId: String(ada._id), title: 'Hi', body: 'Hello' });
+  assert.ok(!minimalResult.isError, text(minimalResult));
+  assert.deepEqual((minimalResult.structuredContent as Structured).notIncluded, [
+    'No attachments (add them in the dashboard if needed)',
+    'No CC',
+    'No BCC',
+    'No subtitle',
+    'Sends right after confirmation (not scheduled)',
+  ]);
+  assert.ok(text(minimalResult).includes('Not included (point these out and ask the user to confirm this is fine):'));
+  assert.ok(text(minimalResult).includes('- No subtitle'));
+
+  const full = await ok(client, 'preview_email_to_user', {
+    userId: String(ada._id),
+    title: 'Hi',
+    subtitle: 'Quick note',
+    body: 'Hello',
+    cc: ['manager@x.com'],
+    bcc: ['audit@x.com'],
+    sendAt: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString(),
+  });
+  assert.deepEqual(full.notIncluded, ['No attachments (add them in the dashboard if needed)']);
+
+  const group = await makeGroup('Not included group', [ada, bob]);
+  const separate = await call(client, 'preview_group_email', { groupId: String(group._id), mode: 'separate', title: 'Hi', body: 'Hello' });
+  assert.ok(!separate.isError, text(separate));
+  assert.deepEqual((separate.structuredContent as Structured).notIncluded, [
+    'No attachments (add them in the dashboard if needed)',
+    'No CC',
+    'No BCC',
+    'No per-member CC',
+    'No subtitle',
+    'Sends right after confirmation (not scheduled)',
+  ]);
+  assert.ok(text(separate).includes('- No per-member CC'));
+
+  const combined = await ok(client, 'preview_group_email', {
+    groupId: String(group._id),
+    mode: 'combined',
+    addressing: 'bcc',
+    title: 'Hi',
+    subtitle: 'Quick note',
+    body: 'Hello',
+    cc: ['manager@x.com'],
+  });
+  assert.deepEqual(combined.notIncluded, [
+    'No attachments (add them in the dashboard if needed)',
+    'No extra BCC besides the members',
+    'Sends right after confirmation (not scheduled)',
+  ]);
+
+  const memberCc = await ok(client, 'preview_group_email', {
+    groupId: String(group._id),
+    mode: 'separate',
+    title: 'Hi',
+    body: 'Hello',
+    bcc: ['audit@x.com'],
+    memberCc: { 'ada@x.com': ['lead@x.com'] },
+  });
+  assert.ok(!memberCc.notIncluded.includes('No per-member CC'));
+  assert.ok(!memberCc.notIncluded.includes('No BCC'));
+});
+
 test('list_email_templates returns the saved templates', async () => {
   const template = await MessageTemplate.create({ name: 'Welcome', content: 'Hello **{{firstName}}**' });
   const client = await connect(emmaGrant, ['admin.read']);
