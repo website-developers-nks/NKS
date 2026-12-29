@@ -8,7 +8,9 @@ export interface IMcpConfirmation extends Document {
   input: unknown;
   inputHash: string;
   expiresAt: Date;
+  claimableUntil?: Date;
   usedAt?: Date;
+  sentAt?: Date;
   result?: unknown;
   createdAt: Date;
   updatedAt: Date;
@@ -23,7 +25,9 @@ const McpConfirmationSchema = new Schema<IMcpConfirmation>(
     input: { type: Schema.Types.Mixed },
     inputHash: { type: String, required: true },
     expiresAt: { type: Date, required: true },
+    claimableUntil: { type: Date },
     usedAt: { type: Date },
+    sentAt: { type: Date },
     result: { type: Schema.Types.Mixed },
   },
   { timestamps: true, minimize: false },

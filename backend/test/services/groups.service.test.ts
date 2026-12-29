@@ -230,3 +230,57 @@ test('mutations without permission are 403', async () => {
   await assert.rejects(() => addMembers(noGroup, { groupId: group.id, userIds: [String(cat._id)] }), isServiceError(403, undefined, 'no_permission_group'));
   await assert.rejects(() => setFields(noGroup, { groupId: group.id, fields: [] }), isServiceError(403, undefined, 'no_permission_group'));
 });
+
+test('setFields keepExistingValues keeps a cell written between its read and its write', async () => {
+  const group = await createGroup(manage(), { name: 'Race', memberIds: [String(ada._id), String(bob._id)] });
+  await setFields(manage(), {
+    groupId: group.id,
+    fields: [{ label: 'Desk' }, { label: 'Laptop' }],
+    values: { [String(ada._id)]: { desk: 'D1', laptop: 'L1' }, [String(bob._id)]: { laptop: 'L2' } },
+  });
+
+  const realUpdateOne = UserGroup.updateOne.bind(UserGroup);
+  let injected = false;
+  (UserGroup as unknown as { updateOne: unknown }).updateOne = async (...args: unknown[]) => {
+    if (!injected) {
+      injected = true;
+      await UserGroup.collection.updateOne(
+        { _id: new Types.ObjectId(group.id) },
+        { $set: { [`memberValues.${String(bob._id)}.desk`]: 'D7' } },
+      );
+    }
+    return (realUpdateOne as (...a: unknown[]) => unknown)(...args);
+  };
+  let saved;
+  try {
+    saved = await setFields(emailer(), { groupId: group.id, fields: [{ label: 'Desk' }], keepExistingValues: true });
+  } finally {
+    (UserGroup as unknown as { updateOne: unknown }).updateOne = realUpdateOne;
+  }
+
+  assert.ok(injected);
+  assert.deepEqual(saved.fields, [{ key: 'desk', label: 'Desk' }]);
+  assert.deepEqual(saved.values, { [String(ada._id)]: { desk: 'D1' }, [String(bob._id)]: { desk: 'D7' } });
+  assert.deepEqual(await valuesOf(group.id), {
+    [String(ada._id)]: { desk: 'D1' },
+    [String(bob._id)]: { desk: 'D7' },
+  });
+});
+
+test('setFields keepExistingValues reuses keys by label and ignores the snapshot path', async () => {
+  const group = await createGroup(manage(), { name: 'Keys', memberIds: [String(ada._id)] });
+  await setFields(manage(), { groupId: group.id, fields: [{ key: 'seat', label: 'Desk' }], values: { [String(ada._id)]: { seat: 'S1' } } });
+  const saved = await setFields(manage(), {
+    groupId: group.id,
+    fields: [{ label: 'desk' }, { label: 'Start time' }],
+    keepExistingValues: true,
+  });
+  assert.deepEqual(saved, {
+    fields: [{ key: 'seat', label: 'desk' }, { key: 'startTime', label: 'Start time' }],
+    values: { [String(ada._id)]: { seat: 'S1', startTime: '' } },
+  });
+  await assert.rejects(
+    () => setFields(manage(), { groupId: new Types.ObjectId().toString(), fields: [], keepExistingValues: true }),
+    isServiceError(404, 'Group not found.'),
+  );
+});

@@ -8,16 +8,20 @@ import { TIMEOUT_MESSAGE } from './tool-registry';
 
 export const CONFIRMATION_TOKEN_PREFIX = 'nksc_';
 export const CONFIRMATION_TTL_MS = 15 * 60_000;
+export const CONFIRMATION_RETENTION_MS = 24 * 60 * 60_000;
+export const CONFIRMATION_LEASE_MS = 30_000;
 export const CONFIRMATION_INVALID_MESSAGE = 'This preview has expired or does not belong to this action. Run the preview again.';
 export const CONFIRMATION_IN_PROGRESS_MESSAGE =
   'This action is still being carried out. Wait a moment, then check the result before trying again.';
+export const CONFIRMATION_LEASE_LOST_MESSAGE =
+  'Another attempt took over this action. Check the result before trying again.';
 export const OUTCOME_UNKNOWN_MESSAGE = 'The action may have gone through. Check the sent emails before trying again.';
 
 export interface ConsumeOptions {
   now?: Date;
 }
 
-export type ConfirmationRun<T, R> = (prepared: T, markSent: () => void) => Promise<R>;
+export type ConfirmationRun<T, R> = (prepared: T, markSent: () => Promise<void>) => Promise<R>;
 
 interface UnknownOutcome {
   status: 'unknown';
@@ -104,8 +108,39 @@ export async function createConfirmation(
     input,
     inputHash: sha256(canonicalJson(input)),
     expiresAt,
+    claimableUntil: expiresAt,
   });
   return { confirmationToken, expiresAt };
+}
+
+function hasResult(record: { result?: unknown }): boolean {
+  return record.result !== undefined && record.result !== null;
+}
+
+function storedOutcome<R>(result: unknown): R {
+  if (isUnknownOutcome(result)) throw outcomeUnknown();
+  return result as R;
+}
+
+type OwnerFilter = NonNullable<ReturnType<typeof ownerFilter>>;
+
+async function settleStaleClaim(filter: OwnerFilter, now: Date): Promise<'released' | 'unknown' | 'busy'> {
+  const existing = await McpConfirmation.findOne(filter, { usedAt: 1, sentAt: 1, result: 1, claimableUntil: 1 }).lean();
+  if (!existing?.usedAt || hasResult(existing)) return 'busy';
+  if (now.getTime() - existing.usedAt.getTime() < CONFIRMATION_LEASE_MS) return 'busy';
+  if (existing.sentAt) {
+    const outcome: UnknownOutcome = { status: 'unknown', error: 'interrupted' };
+    await McpConfirmation.updateOne(
+      { _id: existing._id, result: { $exists: false } },
+      { $set: { result: outcome } },
+    );
+    return 'unknown';
+  }
+  const released = await McpConfirmation.updateOne(
+    { _id: existing._id, usedAt: existing.usedAt, sentAt: { $exists: false }, result: { $exists: false } },
+    { $unset: { usedAt: 1 }, $set: { expiresAt: existing.claimableUntil ?? now } },
+  );
+  return released.modifiedCount ? 'released' : 'busy';
 }
 
 export async function consumeConfirmation<T, R>(
@@ -120,24 +155,39 @@ export async function consumeConfirmation<T, R>(
   if (!filter) throw invalid();
   const now = options.now ?? new Date();
 
-  const claimed = await McpConfirmation.findOneAndUpdate(
-    { ...filter, expiresAt: { $gt: now }, usedAt: { $exists: false } },
-    { $set: { usedAt: now } },
-    { returnDocument: 'after' },
-  ).lean();
+  const claim = () =>
+    McpConfirmation.findOneAndUpdate(
+      { ...filter, claimableUntil: { $gt: now }, usedAt: { $exists: false } },
+      { $set: { usedAt: now, expiresAt: new Date(now.getTime() + CONFIRMATION_RETENTION_MS) } },
+      { returnDocument: 'after' },
+    ).lean();
+
+  let claimed = await claim();
 
   if (!claimed) {
     const existing = await McpConfirmation.findOne(filter, { usedAt: 1, result: 1 }).lean();
     if (!existing?.usedAt) throw invalid();
-    if (existing.result === undefined || existing.result === null) {
+    if (hasResult(existing)) return storedOutcome<R>(existing.result);
+    const settled = await settleStaleClaim(filter, now);
+    if (settled === 'unknown') {
+      const after = await McpConfirmation.findOne(filter, { result: 1 }).lean();
+      return storedOutcome<R>(after?.result ?? { status: 'unknown', error: 'interrupted' });
+    }
+    if (settled === 'released') claimed = await claim();
+    if (!claimed) {
+      const latest = await McpConfirmation.findOne(filter, { usedAt: 1, result: 1 }).lean();
+      if (latest && hasResult(latest)) return storedOutcome<R>(latest.result);
+      if (settled === 'released' || !latest?.usedAt) throw invalid();
       throw new ServiceError(409, CONFIRMATION_IN_PROGRESS_MESSAGE, 'confirmation_in_progress');
     }
-    if (isUnknownOutcome(existing.result)) throw outcomeUnknown();
-    return existing.result as R;
   }
 
+  const mine = { _id: claimed._id, usedAt: claimed.usedAt };
   let sent = false;
-  const markSent = () => {
+  const markSent = async () => {
+    if (ctx.signal?.aborted) throw abortError(ctx.signal);
+    const marked = await McpConfirmation.updateOne({ ...mine, result: { $exists: false } }, { $set: { sentAt: new Date() } });
+    if (!marked.modifiedCount) throw new ServiceError(409, CONFIRMATION_LEASE_LOST_MESSAGE, 'confirmation_in_progress');
     if (ctx.signal?.aborted) throw abortError(ctx.signal);
     sent = true;
   };
@@ -147,17 +197,20 @@ export async function consumeConfirmation<T, R>(
     result = normalizePrepared((await run(claimed.input as T, markSent)) ?? ({} as R));
   } catch (err) {
     if (!sent) {
-      await McpConfirmation.updateOne({ _id: claimed._id }, { $unset: { usedAt: 1 } });
+      await McpConfirmation.updateOne(mine, {
+        $unset: { usedAt: 1, sentAt: 1 },
+        $set: { expiresAt: claimed.claimableUntil ?? now },
+      });
       throw err;
     }
     const outcome: UnknownOutcome = { status: 'unknown', error: err instanceof Error ? err.message : String(err) };
-    await McpConfirmation.updateOne({ _id: claimed._id }, { $set: { result: outcome } }).catch((saveErr: Error) => {
+    await McpConfirmation.updateOne(mine, { $set: { result: outcome } }).catch((saveErr: Error) => {
       mcpLog(`[mcp] could not store confirmation outcome ${saveErr.message}`, 'error');
     });
     throw outcomeUnknown();
   }
 
-  await McpConfirmation.updateOne({ _id: claimed._id }, { $set: { result } }).catch((saveErr: Error) => {
+  await McpConfirmation.updateOne(mine, { $set: { result } }).catch((saveErr: Error) => {
     mcpLog(`[mcp] could not store confirmation result ${saveErr.message}`, 'error');
   });
   return result;

@@ -10,6 +10,7 @@ import { McpContext } from '../../src/mcp/context';
 import { sha256 } from '../../src/mcp/auth/secrets';
 import {
   CONFIRMATION_INVALID_MESSAGE,
+  CONFIRMATION_RETENTION_MS,
   OUTCOME_UNKNOWN_MESSAGE,
   canonicalJson,
   consumeConfirmation,
@@ -128,9 +129,9 @@ test('a token works once; a retry returns the identical stored result without ru
   const ctx = context(makeAdmin());
   const { confirmationToken } = await createConfirmation(ctx, 'send_email_to_user', { userId: 'u1' });
   let calls = 0;
-  const run = async (prepared: { userId: string }, markSent: () => void) => {
+  const run = async (prepared: { userId: string }, markSent: () => Promise<void>) => {
     calls += 1;
-    markSent();
+    await markSent();
     return { emailId: 'e1', status: 'sent', to: prepared.userId, extra: undefined, list: [1, 2] };
   };
   const first = await consumeConfirmation(ctx, 'send_email_to_user', confirmationToken, run);
@@ -200,7 +201,7 @@ test('if run fails before the irreversible step the token can be used again', as
   assert.equal(cleared?.usedAt, undefined);
   const result = await consumeConfirmation(ctx, 'send_email_to_user', confirmationToken, async (_p, markSent) => {
     calls += 1;
-    markSent();
+    await markSent();
     return { ok: true };
   });
   assert.deepEqual(result, { ok: true });
@@ -211,9 +212,9 @@ test('if run fails after markSent the outcome is unknown, kept used, and never r
   const ctx = context(makeAdmin());
   const { confirmationToken } = await createConfirmation(ctx, 'send_email_to_user', { userId: 'u1' });
   let calls = 0;
-  const run = async (_p: unknown, markSent: () => void) => {
+  const run = async (_p: unknown, markSent: () => Promise<void>) => {
     calls += 1;
-    markSent();
+    await markSent();
     throw new Error('smtp socket closed');
   };
   await rejectsWith(consumeConfirmation(ctx, 'send_email_to_user', confirmationToken, run), 'outcome_unknown', OUTCOME_UNKNOWN_MESSAGE);
@@ -231,9 +232,9 @@ test('an aborted call stops at markSent and leaves the token usable', async () =
   const ctx = context(admin, grantId, controller.signal);
   const { confirmationToken } = await createConfirmation(ctx, 'send_email_to_user', { userId: 'u1' });
   let sent = 0;
-  const run = async (_p: unknown, markSent: () => void) => {
+  const run = async (_p: unknown, markSent: () => Promise<void>) => {
     controller.abort(new ServiceError(504, 'took too long', 'timeout'));
-    markSent();
+    await markSent();
     sent += 1;
     return { ok: true };
   };
@@ -256,9 +257,9 @@ test('two parallel calls with one token run the action once', async () => {
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const run = async (_p: unknown, markSent: () => void) => {
+  const run = async (_p: unknown, markSent: () => Promise<void>) => {
     calls += 1;
-    markSent();
+    await markSent();
     await gate;
     return { emailId: 'e1' };
   };
@@ -269,4 +270,118 @@ test('two parallel calls with one token run the action once', async () => {
   assert.deepEqual(await first, { emailId: 'e1' });
   assert.deepEqual(await consumeConfirmation(ctx, 'send_email_to_user', confirmationToken, run), { emailId: 'e1' });
   assert.equal(calls, 1);
+});
+
+async function backdateClaim(token: string, ageMs: number, withSentAt: boolean) {
+  const usedAt = new Date(Date.now() - ageMs);
+  const set: Record<string, Date> = { usedAt, expiresAt: new Date(usedAt.getTime() + CONFIRMATION_RETENTION_MS) };
+  if (withSentAt) set.sentAt = new Date(usedAt.getTime() + 1000);
+  await McpConfirmation.updateOne({ tokenHash: sha256(token) }, { $set: set });
+}
+
+test('markSent persists sentAt before the irreversible step', async () => {
+  const ctx = context(makeAdmin());
+  const { confirmationToken } = await createConfirmation(ctx, 'send_email_to_user', { userId: 'u1' });
+  let sentAtSeen: Date | undefined;
+  await consumeConfirmation(ctx, 'send_email_to_user', confirmationToken, async (_p, markSent) => {
+    await markSent();
+    sentAtSeen = (await McpConfirmation.findOne({ tokenHash: sha256(confirmationToken) }).lean())?.sentAt;
+    return { ok: true };
+  });
+  assert.ok(sentAtSeen instanceof Date);
+});
+
+test('a claim abandoned 60 s ago after markSent becomes outcome_unknown and never re-runs', async () => {
+  const ctx = context(makeAdmin());
+  const { confirmationToken } = await createConfirmation(ctx, 'send_email_to_user', { userId: 'u1' });
+  await backdateClaim(confirmationToken, 60_000, true);
+  let calls = 0;
+  const run = async () => {
+    calls += 1;
+    return { ok: true };
+  };
+  await rejectsWith(consumeConfirmation(ctx, 'send_email_to_user', confirmationToken, run), 'outcome_unknown', OUTCOME_UNKNOWN_MESSAGE);
+  const stored = await McpConfirmation.findOne({}).lean();
+  assert.deepEqual(stored?.result, { status: 'unknown', error: 'interrupted' });
+  await rejectsWith(consumeConfirmation(ctx, 'send_email_to_user', confirmationToken, run), 'outcome_unknown');
+  assert.equal(calls, 0);
+});
+
+test('a claim abandoned 60 s ago before markSent is released and runs normally', async () => {
+  const ctx = context(makeAdmin());
+  const { confirmationToken } = await createConfirmation(ctx, 'send_email_to_user', { userId: 'u1' });
+  await backdateClaim(confirmationToken, 60_000, false);
+  let calls = 0;
+  const run = async (_p: unknown, markSent: () => Promise<void>) => {
+    calls += 1;
+    await markSent();
+    return { emailId: 'e9' };
+  };
+  assert.deepEqual(await consumeConfirmation(ctx, 'send_email_to_user', confirmationToken, run), { emailId: 'e9' });
+  assert.deepEqual(await consumeConfirmation(ctx, 'send_email_to_user', confirmationToken, run), { emailId: 'e9' });
+  assert.equal(calls, 1);
+});
+
+test('a claim younger than the 30 s lease with no result stays in progress', async () => {
+  const ctx = context(makeAdmin());
+  const { confirmationToken } = await createConfirmation(ctx, 'send_email_to_user', { userId: 'u1' });
+  await backdateClaim(confirmationToken, 10_000, false);
+  await rejectsWith(
+    consumeConfirmation(ctx, 'send_email_to_user', confirmationToken, async () => ({ ok: true })),
+    'confirmation_in_progress',
+  );
+});
+
+test('a used token is kept 24 h and a retry after 20 minutes returns the stored result', async () => {
+  const ctx = context(makeAdmin());
+  const { confirmationToken, expiresAt } = await createConfirmation(ctx, 'send_email_to_user', { userId: 'u1' });
+  let calls = 0;
+  const run = async (_p: unknown, markSent: () => Promise<void>) => {
+    calls += 1;
+    await markSent();
+    return { emailId: 'e1', status: 'sent' };
+  };
+  const first = await consumeConfirmation(ctx, 'send_email_to_user', confirmationToken, run);
+  const stored = await McpConfirmation.findOne({}).lean();
+  assert.ok(stored?.usedAt);
+  assert.equal(stored.expiresAt.getTime(), stored.usedAt.getTime() + CONFIRMATION_RETENTION_MS);
+  assert.equal(stored.claimableUntil?.getTime(), expiresAt.getTime());
+  const later = await consumeConfirmation(ctx, 'send_email_to_user', confirmationToken, run, {
+    now: new Date(Date.now() + 20 * 60_000),
+  });
+  assert.deepEqual(later, first);
+  assert.equal(calls, 1);
+});
+
+test('a failure before markSent restores the 15 minute expiry', async () => {
+  const ctx = context(makeAdmin());
+  const { confirmationToken, expiresAt } = await createConfirmation(ctx, 'send_email_to_user', { userId: 'u1' });
+  await assert.rejects(
+    consumeConfirmation(ctx, 'send_email_to_user', confirmationToken, async () => {
+      throw new ServiceError(400, 'nope', 'bad');
+    }),
+  );
+  const stored = await McpConfirmation.findOne({}).lean();
+  assert.equal(stored?.usedAt, undefined);
+  assert.equal(stored?.expiresAt.getTime(), expiresAt.getTime());
+});
+
+test('a run whose lease was taken over cannot mark sent and does not release the new claim', async () => {
+  const ctx = context(makeAdmin());
+  const { confirmationToken } = await createConfirmation(ctx, 'send_email_to_user', { userId: 'u1' });
+  const takeover = new Date(Date.now() + 5_000);
+  let sent = 0;
+  await rejectsWith(
+    consumeConfirmation(ctx, 'send_email_to_user', confirmationToken, async (_p, markSent) => {
+      await McpConfirmation.updateOne({ tokenHash: sha256(confirmationToken) }, { $set: { usedAt: takeover } });
+      await markSent();
+      sent += 1;
+      return { ok: true };
+    }),
+    'confirmation_in_progress',
+  );
+  assert.equal(sent, 0);
+  const stored = await McpConfirmation.findOne({}).lean();
+  assert.equal(stored?.usedAt?.getTime(), takeover.getTime());
+  assert.equal(stored?.sentAt, undefined);
 });

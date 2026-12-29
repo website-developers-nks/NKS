@@ -384,20 +384,21 @@ export async function setFields(
   assertPermission(actor, Permission.ManageUsers, Permission.EmailUsers);
   assertGroupId(input.groupId);
 
-  let { values } = input;
+  const { values } = input;
   if (!Array.isArray(input.fields)) throw new ServiceError(400, 'Fields must be a list.');
   if (input.fields.length > MAX_GROUP_FIELDS) throw new ServiceError(400, `A group can have at most ${MAX_GROUP_FIELDS} fields.`);
   if (values !== undefined && (typeof values !== 'object' || values === null || Array.isArray(values))) {
     throw new ServiceError(400, 'Invalid field values.');
   }
 
+  const keepExisting = input.keepExistingValues === true && values === undefined;
   const group = await UserGroup.findById(
     input.groupId,
-    input.keepExistingValues ? { members: 1, fields: 1, memberValues: 1 } : { members: 1 },
+    keepExisting ? { members: 1, fields: 1, memberValues: 1 } : { members: 1 },
   ).lean();
 
   let requested = input.fields;
-  if (input.keepExistingValues && group) {
+  if (keepExisting && group) {
     const keyByLabel = new Map((group.fields ?? []).map((field) => [field.label.trim().toLowerCase(), field.key]));
     requested = input.fields.map((entry) => {
       const hasKey = typeof entry?.key === 'string' && entry.key.trim();
@@ -405,29 +406,45 @@ export async function setFields(
       const existingKey = keyByLabel.get(label);
       return hasKey || !existingKey ? entry : { ...entry, key: existingKey };
     });
-    if (values === undefined) values = plainMemberValues(group.memberValues);
   }
   const cleanFields = cleanGroupFields(requested);
 
   if (!group) throw new ServiceError(404, 'Group not found.');
 
   const memberIds = new Set((group.members ?? []).map(String));
-  const cleanValues: Record<string, Record<string, string>> = {};
-  for (const [memberId, raw] of Object.entries((values ?? {}) as Record<string, unknown>)) {
-    if (!memberIds.has(memberId) || typeof raw !== 'object' || raw === null) continue;
-    const own: Record<string, string> = {};
-    for (const field of cleanFields) {
-      const value = normalizeFieldValue(field, (raw as Record<string, unknown>)[field.key]);
-      if (value) own[field.key] = value;
+
+  if (keepExisting) {
+    const keptKeys = new Set(cleanFields.map((field) => field.key));
+    const removedKeys = (group.fields ?? []).map((field) => field.key).filter((key) => !keptKeys.has(key));
+    const holders = new Set([...memberIds, ...Object.keys(plainMemberValues(group.memberValues))]);
+    const unset: Record<string, 1> = {};
+    for (const memberId of holders) {
+      for (const key of removedKeys) unset[`memberValues.${memberId}.${key}`] = 1;
     }
-    if (Object.keys(own).length) cleanValues[memberId] = own;
+    const update: Record<string, unknown> = { $set: { fields: cleanFields } };
+    if (Object.keys(unset).length) update.$unset = unset;
+    const result = await UserGroup.updateOne({ _id: input.groupId }, update);
+    if (!result.matchedCount) throw new ServiceError(404, 'Group not found.');
+  } else {
+    const cleanValues: Record<string, Record<string, string>> = {};
+    for (const [memberId, raw] of Object.entries((values ?? {}) as Record<string, unknown>)) {
+      if (!memberIds.has(memberId) || typeof raw !== 'object' || raw === null) continue;
+      const own: Record<string, string> = {};
+      for (const field of cleanFields) {
+        const value = normalizeFieldValue(field, (raw as Record<string, unknown>)[field.key]);
+        if (value) own[field.key] = value;
+      }
+      if (Object.keys(own).length) cleanValues[memberId] = own;
+    }
+    await UserGroup.updateOne({ _id: input.groupId }, { $set: { fields: cleanFields, memberValues: cleanValues } });
   }
 
-  await UserGroup.updateOne({ _id: input.groupId }, { $set: { fields: cleanFields, memberValues: cleanValues } });
   const saved = await UserGroup.findById(input.groupId);
+  if (!saved) throw new ServiceError(404, 'Group not found.');
+  const savedMembers = keepExisting ? (saved.members ?? []).map(String) : [...memberIds];
   return {
-    fields: saved!.fields.map((field) => ({ key: field.key, label: field.label })),
-    values: Object.fromEntries([...memberIds].map((memberId) => [memberId, groupFieldValues(saved!, memberId)])),
+    fields: saved.fields.map((field) => ({ key: field.key, label: field.label })),
+    values: Object.fromEntries(savedMembers.map((memberId) => [memberId, groupFieldValues(saved, memberId)])),
   };
 }
 
