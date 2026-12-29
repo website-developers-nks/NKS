@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { OAuthRegisteredClientsStore } from '@modelcontextprotocol/sdk/server/auth/clients.js';
-import { InvalidClientMetadataError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { CustomOAuthError, InvalidClientMetadataError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { OAuthClientInformationFull } from '@modelcontextprotocol/sdk/shared/auth.js';
 import { McpClient, IMcpClient } from '../../db/models/mcp-client.model';
 import { McpConfig, getMcpConfig } from '../config';
@@ -22,6 +22,12 @@ const KEPT_METADATA = [
   'software_version',
   'client_id_issued_at',
 ] as const;
+
+export class InvalidRedirectUriError extends CustomOAuthError {
+  constructor(message: string) {
+    super('invalid_redirect_uri', message);
+  }
+}
 
 function parseUrl(value: string): URL | undefined {
   try {
@@ -105,7 +111,7 @@ export class MongoClientsStore implements OAuthRegisteredClientsStore {
     }
     const rejected = redirectUris.filter((uri) => !isRedirectAllowed(uri, config));
     if (rejected.length) {
-      throw new InvalidClientMetadataError(`redirect_uri is not allowed: ${rejected.join(', ')}`);
+      throw new InvalidRedirectUriError(`redirect_uri is not allowed: ${rejected.join(', ')}`);
     }
 
     const clientId = typeof input.client_id === 'string' && input.client_id ? input.client_id : crypto.randomUUID();
