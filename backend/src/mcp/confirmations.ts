@@ -3,7 +3,7 @@ import { McpConfirmation } from '../db/models/mcp-confirmation.model';
 import { ServiceError } from '../services/admin/actor';
 import { McpContext } from './context';
 import { randomToken, sha256 } from './auth/secrets';
-import { mcpLog } from './log';
+import { errorSummary, mcpLog } from './log';
 import { TIMEOUT_MESSAGE } from './tool-registry';
 
 export const CONFIRMATION_TOKEN_PREFIX = 'nksc_';
@@ -230,19 +230,19 @@ export async function consumeConfirmation<T, R>(
       const failure: SettledFailureOutcome = { status: 'settled_failure', httpStatus: settled.status, message: settled.message };
       if (settled.reason) failure.reason = settled.reason;
       await McpConfirmation.updateOne(mine, { $set: { result: failure } }).catch((saveErr: Error) => {
-        mcpLog(`[mcp] could not store confirmation outcome ${saveErr.message}`, 'error');
+        mcpLog(`[mcp] could not store confirmation outcome ${errorSummary(saveErr)}`, 'error');
       });
       throw settled;
     }
     const outcome: UnknownOutcome = { status: 'unknown', error: err instanceof Error ? err.message : String(err) };
     await McpConfirmation.updateOne(mine, { $set: { result: outcome } }).catch((saveErr: Error) => {
-      mcpLog(`[mcp] could not store confirmation outcome ${saveErr.message}`, 'error');
+      mcpLog(`[mcp] could not store confirmation outcome ${errorSummary(saveErr)}`, 'error');
     });
     throw outcomeUnknown();
   }
 
   await McpConfirmation.updateOne(mine, { $set: { result } }).catch((saveErr: Error) => {
-    mcpLog(`[mcp] could not store confirmation result ${saveErr.message}`, 'error');
+    mcpLog(`[mcp] could not store confirmation result ${errorSummary(saveErr)}`, 'error');
   });
   return result;
 }

@@ -15,6 +15,7 @@ import { checkAdminPassword, loginLimiter, sendLoginOtp, verifyLoginOtp } from '
 import { handleServiceError } from '../../routes/service-response';
 import { MongoRateLimitStore } from '../../lib/mongo-rate-limit-store';
 import { McpConfig, getMcpConfig } from '../config';
+import { mcpLog } from '../log';
 import { MCP_SCOPES, createAuthCode } from './provider';
 import { randomToken, sha256 } from './secrets';
 
@@ -83,7 +84,7 @@ function requireEnabled(_req: Request, res: Response, next: NextFunction): void 
   try {
     config = getMcpConfig();
   } catch (err) {
-    console.error('[mcp/consent] configuration error', (err as Error).message);
+    mcpLog(`[mcp/consent] configuration error ${(err as Error).message}`, 'error');
     res.status(503).json({ error: 'AI connector is turned off' });
     return;
   }

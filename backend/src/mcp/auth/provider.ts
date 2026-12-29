@@ -22,6 +22,7 @@ import { User } from '../../db/models/user.model';
 import { AuditAction } from '../../db/models/audit-log.model';
 import { recordAudit, adminActor, AuditActor } from '../../services/audit-log.service';
 import { McpConfig } from '../config';
+import { errorSummary, mcpLog } from '../log';
 import { MongoClientsStore, isRedirectAllowed } from './clients-store';
 import { randomToken, sha256, sealWithSecret, openWithSecret } from './secrets';
 import {
@@ -362,7 +363,7 @@ export class McpOAuthProvider implements OAuthServerProvider {
     try {
       await auditTokenReuse(record, client);
     } catch (err) {
-      console.error('[mcp] token reuse audit failed', (err as Error).message);
+      mcpLog(`[mcp] token reuse audit failed ${errorSummary(err)}`, 'error');
     }
     throw new InvalidGrantError('Refresh token has already been used');
   }

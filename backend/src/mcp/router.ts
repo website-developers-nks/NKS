@@ -13,7 +13,7 @@ import { MCP_SCOPES, McpOAuthProvider } from './auth/provider';
 import { verifyToken, McpContextBase } from './auth/verify-token';
 import { McpContext, buildContext } from './context';
 import { jsonRpcError } from './errors';
-import { mcpLog } from './log';
+import { errorSummary, mcpLog } from './log';
 import { mcpDailyLimit, mcpGrantLimiter, mcpIpLimiter, oauthRateLimits } from './limits';
 import { createMcpServer, SERVER_TITLE } from './server';
 
@@ -197,7 +197,7 @@ async function bearer(req: Request, res: Response, next: NextFunction): Promise<
       unauthorized(res, config, err.message, true);
       return;
     }
-    mcpLog(`[mcp] token check failed ${(err as Error).message}`, 'error');
+    mcpLog(`[mcp] token check failed ${errorSummary(err)}`, 'error');
     res.status(500).json(jsonRpcError(-32603, 'Internal error'));
     return;
   }
@@ -217,7 +217,7 @@ async function handleMcpPost(req: Request, res: Response): Promise<void> {
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
   } catch (err) {
-    mcpLog(`[mcp] request failed ${(err as Error).message}`, 'error');
+    mcpLog(`[mcp] request failed ${errorSummary(err)}`, 'error');
     if (!res.headersSent) res.status(500).json(jsonRpcError(-32603, 'Internal error'));
   }
 }
@@ -236,7 +236,7 @@ function mcpErrors(err: unknown, req: Request, res: Response, next: NextFunction
     res.status(400).json(jsonRpcError(-32700, 'Parse error'));
     return;
   }
-  mcpLog(`[mcp] request error ${failure?.message}`, 'error');
+  mcpLog(`[mcp] request error ${errorSummary(err)}`, 'error');
   res.status(500).json(jsonRpcError(-32603, 'Internal error'));
 }
 

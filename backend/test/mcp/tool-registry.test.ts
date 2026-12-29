@@ -165,7 +165,19 @@ test('service errors map to tool errors and unknown errors are hidden', async ()
   assert.equal(b.isError, true);
   assert.deepEqual(b.content, [{ type: 'text', text: 'Something went wrong. Nothing was changed.' }]);
   assert.ok(!JSON.stringify(b).includes('exploded'));
-  assert.deepEqual(logged, ['[mcp] tool failed database exploded at /secret/path']);
+  assert.deepEqual(logged, ['[mcp] tool failed Error']);
+});
+
+test('unknown tool errors log the error name and code, never the message', () => {
+  const duplicate = Object.assign(new Error('E11000 duplicate key error dup key: { email: "secret@x.com" }'), {
+    name: 'MongoServerError',
+    code: 11000,
+  });
+  toToolError(duplicate);
+  const cast = Object.assign(new Error('Cast to ObjectId failed for value "secret-input"'), { name: 'CastError' });
+  toToolError(cast);
+  assert.deepEqual(logged, ['[mcp] tool failed MongoServerError code=11000', '[mcp] tool failed CastError']);
+  assert.ok(!logged.join(' ').includes('secret'));
 });
 
 test('errors from tools with an output schema stay readable by SDK clients', async () => {
@@ -197,7 +209,7 @@ test('toToolError maps ServiceError and unknown errors', () => {
   assert.deepEqual(a.structuredContent, { error: 'Bad.', reason: 'bad' });
   const b = toToolError('weird');
   assert.deepEqual(b.content, [{ type: 'text', text: 'Something went wrong. Nothing was changed.' }]);
-  assert.deepEqual(logged, ['[mcp] tool failed weird']);
+  assert.deepEqual(logged, ['[mcp] tool failed NonError(string)']);
 });
 
 test('audit policy: always audits failures, personal-data audits successes only, never skips', async () => {
