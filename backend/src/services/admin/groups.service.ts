@@ -4,12 +4,14 @@ import { UserGroup, IUserGroup } from '../../db/models/user-group.model';
 import { Permission } from '../../db/models/permission-group.model';
 import { EMAIL_PLACEHOLDERS } from '../../lib/email-placeholders';
 import { AdminActor, ServiceError, assertPermission } from './actor';
-import { UserSummary, summarizeUsers } from './users.service';
+import { UserSummary, escapeRegex, summarizeUsers } from './users.service';
+import { afterCursorFilter, decodeCursor, encodeCursor } from './pagination';
 
 export const MAX_GROUP_NAME_LENGTH = 80;
 export const MAX_GROUP_DESCRIPTION_LENGTH = 300;
 export const MAX_GROUP_FIELDS = 30;
 export const MAX_FIELD_VALUE_LENGTH = 1000;
+const MAX_GROUP_PAGE = 100;
 const RESERVED_FIELD_KEYS = new Set([...EMAIL_PLACEHOLDERS.map((key) => key.toLowerCase()), 'if', 'else']);
 
 export interface GroupSummary {
@@ -143,6 +145,46 @@ export async function listGroups(actor: AdminActor): Promise<GroupSummary[]> {
   assertPermission(actor, Permission.ManageUsers, Permission.EmailUsers);
   const groups = await UserGroup.find().sort({ name: 1 }).collation({ locale: 'en' });
   return groups.map(serializeUserGroup);
+}
+
+export interface ListGroupsPageInput {
+  query?: string;
+  limit: number;
+  cursor?: string;
+}
+
+export interface ListGroupsPageResult {
+  items: GroupSummary[];
+  total: number;
+  nextCursor?: string;
+}
+
+export async function listGroupsPage(actor: AdminActor, input: ListGroupsPageInput): Promise<ListGroupsPageResult> {
+  assertPermission(actor, Permission.ManageUsers, Permission.EmailUsers);
+
+  const limit = Math.min(Math.max(Math.trunc(Number(input.limit) || 0), 1), MAX_GROUP_PAGE);
+  const conditions: Record<string, unknown>[] = [];
+  const terms = (input.query ?? '').trim().split(/\s+/).filter(Boolean);
+  for (const term of terms) {
+    const pattern = new RegExp(escapeRegex(term), 'i');
+    conditions.push({ $or: [{ name: pattern }, { description: pattern }] });
+  }
+
+  const filter = conditions.length ? { $and: conditions } : {};
+  const pageFilter = input.cursor ? { $and: [...conditions, afterCursorFilter(decodeCursor(input.cursor))] } : filter;
+
+  const [total, groups] = await Promise.all([
+    UserGroup.countDocuments(filter),
+    UserGroup.find(pageFilter).sort({ createdAt: -1, _id: -1 }).limit(limit + 1),
+  ]);
+
+  const page = groups.slice(0, limit);
+  const result: ListGroupsPageResult = { items: page.map(serializeUserGroup), total };
+  if (groups.length > limit) {
+    const last = page[page.length - 1];
+    result.nextCursor = encodeCursor({ createdAt: last.createdAt, id: String(last._id) });
+  }
+  return result;
 }
 
 export async function getGroup(actor: AdminActor, input: { groupId: string }): Promise<GroupDetail> {
@@ -325,22 +367,48 @@ function cleanGroupFields(fields: GroupFieldInput[]): Array<{ key: string; label
   return cleanFields;
 }
 
+function plainMemberValues(raw: unknown): Record<string, Record<string, string>> {
+  const out: Record<string, Record<string, string>> = {};
+  const entries = raw instanceof Map ? [...raw.entries()] : Object.entries((raw ?? {}) as Record<string, unknown>);
+  for (const [memberId, cells] of entries) {
+    const cellEntries = cells instanceof Map ? [...cells.entries()] : Object.entries((cells ?? {}) as Record<string, unknown>);
+    out[String(memberId)] = Object.fromEntries(cellEntries.filter(([, value]) => typeof value === 'string')) as Record<string, string>;
+  }
+  return out;
+}
+
 export async function setFields(
   actor: AdminActor,
-  input: { groupId: string; fields: GroupFieldInput[]; values?: unknown },
+  input: { groupId: string; fields: GroupFieldInput[]; values?: unknown; keepExistingValues?: boolean },
 ): Promise<{ fields: { key: string; label: string }[]; values: Record<string, Record<string, string>> }> {
   assertPermission(actor, Permission.ManageUsers, Permission.EmailUsers);
   assertGroupId(input.groupId);
 
-  const { values } = input;
+  let { values } = input;
   if (!Array.isArray(input.fields)) throw new ServiceError(400, 'Fields must be a list.');
   if (input.fields.length > MAX_GROUP_FIELDS) throw new ServiceError(400, `A group can have at most ${MAX_GROUP_FIELDS} fields.`);
   if (values !== undefined && (typeof values !== 'object' || values === null || Array.isArray(values))) {
     throw new ServiceError(400, 'Invalid field values.');
   }
-  const cleanFields = cleanGroupFields(input.fields);
 
-  const group = await UserGroup.findById(input.groupId, { members: 1 }).lean();
+  const group = await UserGroup.findById(
+    input.groupId,
+    input.keepExistingValues ? { members: 1, fields: 1, memberValues: 1 } : { members: 1 },
+  ).lean();
+
+  let requested = input.fields;
+  if (input.keepExistingValues && group) {
+    const keyByLabel = new Map((group.fields ?? []).map((field) => [field.label.trim().toLowerCase(), field.key]));
+    requested = input.fields.map((entry) => {
+      const hasKey = typeof entry?.key === 'string' && entry.key.trim();
+      const label = typeof entry?.label === 'string' ? entry.label.trim().toLowerCase() : '';
+      const existingKey = keyByLabel.get(label);
+      return hasKey || !existingKey ? entry : { ...entry, key: existingKey };
+    });
+    if (values === undefined) values = plainMemberValues(group.memberValues);
+  }
+  const cleanFields = cleanGroupFields(requested);
+
   if (!group) throw new ServiceError(404, 'Group not found.');
 
   const memberIds = new Set((group.members ?? []).map(String));

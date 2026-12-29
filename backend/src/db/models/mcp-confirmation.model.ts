@@ -26,7 +26,7 @@ const McpConfirmationSchema = new Schema<IMcpConfirmation>(
     usedAt: { type: Date },
     result: { type: Schema.Types.Mixed },
   },
-  { timestamps: true },
+  { timestamps: true, minimize: false },
 );
 
 McpConfirmationSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });

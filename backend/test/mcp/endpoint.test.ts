@@ -239,7 +239,8 @@ test('initialize returns nks-admin with instructions naming the admin', async ()
   assert.match(instructions, /Ada Admin/);
   assert.match(instructions, /preview_/);
   const tools = await client.listTools();
-  assert.deepEqual(tools.tools, []);
+  assert.ok(tools.tools.some((tool) => tool.name === 'whoami'));
+  assert.ok(tools.tools.every((tool) => tool.annotations?.readOnlyHint === true));
 });
 
 test('tools/list hides write tools from read-only tokens and admins without the permission', async () => {

@@ -3,11 +3,13 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { version } from '../../package.json';
 import { McpContext } from './context';
 import { ToolDef, registerTools } from './tool-registry';
+import { buildToolCatalog } from './tools';
 
 export const SERVER_NAME = 'nks-admin';
 export const SERVER_TITLE = 'NK Securities Admin';
 
 export const toolDefinitions: ToolDef[] = [];
+toolDefinitions.push(...buildToolCatalog(() => toolDefinitions));
 
 function adminName(ctx: McpContext): string {
   const name = `${ctx.admin.firstName ?? ''} ${ctx.admin.lastName ?? ''}`.trim();

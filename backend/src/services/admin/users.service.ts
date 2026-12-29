@@ -74,7 +74,7 @@ export function canSeeOnboarding(actor: AdminActor): boolean {
   return hasAnyPermission(actor, ...ONBOARDING_VIEW_PERMISSIONS);
 }
 
-function escapeRegex(text: string): string {
+export function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
