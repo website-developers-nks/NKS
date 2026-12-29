@@ -164,10 +164,12 @@ function postOnly(req: Request, res: Response, next: NextFunction): void {
   res.status(405).json(jsonRpcError(-32000, 'Method not allowed.'));
 }
 
+const CHALLENGE_SCOPE = 'admin.read admin.write';
+
 function challenge(config: McpConfig, error?: { code: string; description: string }): string {
   const metadataUrl = getOAuthProtectedResourceMetadataUrl(config.resourceUrl);
-  if (!error) return `Bearer resource_metadata="${metadataUrl}", scope="admin.read"`;
-  return `Bearer error="${error.code}", error_description="${error.description}", resource_metadata="${metadataUrl}", scope="admin.read"`;
+  if (!error) return `Bearer resource_metadata="${metadataUrl}", scope="${CHALLENGE_SCOPE}"`;
+  return `Bearer error="${error.code}", error_description="${error.description}", resource_metadata="${metadataUrl}", scope="${CHALLENGE_SCOPE}"`;
 }
 
 function unauthorized(res: Response, config: McpConfig, description: string, withError: boolean): void {

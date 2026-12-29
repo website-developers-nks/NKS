@@ -7,6 +7,31 @@ import { afterCursorFilter, decodeCursor, encodeCursor } from './pagination';
 
 const MAX_LIMIT = 100;
 
+const LABELLED_ACTIONS = new Set<AuditAction>([
+  AuditAction.LoginFailed,
+  AuditAction.LoginPasswordOk,
+  AuditAction.LoginOtpFailed,
+  AuditAction.LoginSuccess,
+  AuditAction.Logout,
+  AuditAction.PasswordChanged,
+  AuditAction.UserCreated,
+  AuditAction.UserDeleted,
+  AuditAction.UserPermissionGroupChanged,
+  AuditAction.PermissionGroupCreated,
+  AuditAction.PermissionGroupUpdated,
+  AuditAction.PermissionGroupDeleted,
+  AuditAction.OnboardingCreated,
+  AuditAction.OnboardingReminded,
+  AuditAction.OnboardingExported,
+  AuditAction.ConfigSheetChanged,
+  AuditAction.ConfigDriveChanged,
+  AuditAction.ConfigSlackChanged,
+  AuditAction.AiConnected,
+  AuditAction.AiRevoked,
+  AuditAction.AiTokenReuseDetected,
+  AuditAction.AiToolCalled,
+]);
+
 export interface SearchAuditInput {
   category?: string;
   action?: string;
@@ -106,7 +131,7 @@ export async function searchAuditLogs(actor: AdminActor, input: SearchAuditInput
     if (doc.targetId) entry.targetId = doc.targetId;
     const isDocument = doc.category === AuditCategory.Document || doc.targetType === 'document';
     if (isDocument) entry.targetLabel = 'document';
-    else if (doc.targetLabel) entry.targetLabel = doc.targetLabel;
+    else if (doc.targetLabel && LABELLED_ACTIONS.has(doc.action)) entry.targetLabel = doc.targetLabel;
     if (doc.ip) entry.ip = doc.ip;
     const aiClient = metaString(meta, 'clientName');
     if (aiClient) entry.aiClient = aiClient;

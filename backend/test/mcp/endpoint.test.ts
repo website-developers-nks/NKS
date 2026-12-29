@@ -26,6 +26,7 @@ import { toolDefinitions } from '../../src/mcp/server';
 import { consumeSendQuota } from '../../src/mcp/limits';
 import { ServiceError } from '../../src/services/admin/actor';
 import { setMcpLogger } from '../../src/mcp/log';
+import { extractWWWAuthenticateParams } from '@modelcontextprotocol/sdk/client/auth.js';
 
 const PUBLIC_BASE = 'https://admin.example.com';
 const RESOURCE = `${PUBLIC_BASE}/api/mcp`;
@@ -186,9 +187,15 @@ after(async () => {
 test('no token gives 401 with the exact WWW-Authenticate header', async () => {
   const res = await rpc(undefined, { jsonrpc: '2.0', id: 1, method: 'ping' });
   assert.equal(res.status, 401);
-  assert.equal(res.headers.get('www-authenticate'), `Bearer resource_metadata="${METADATA_URL}", scope="admin.read"`);
+  assert.equal(res.headers.get('www-authenticate'), `Bearer resource_metadata="${METADATA_URL}", scope="admin.read admin.write"`);
   assert.equal(res.headers.get('access-control-allow-origin'), '*');
   assert.match((await waitForLog(/^\[mcp\] /)) ?? '', /^\[mcp\] - - error \d+ms$/);
+});
+
+test('a client that takes its scope from the 401 asks for both scopes, so the consent page can offer actions', async () => {
+  const res = await rpc(undefined, { jsonrpc: '2.0', id: 1, method: 'ping' });
+  const { scope } = extractWWWAuthenticateParams(res);
+  assert.deepEqual(scope?.split(' ').sort(), ['admin.read', 'admin.write']);
 });
 
 test('an unknown token gives 401 invalid_token', async () => {

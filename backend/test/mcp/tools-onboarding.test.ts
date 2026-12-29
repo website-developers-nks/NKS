@@ -518,9 +518,9 @@ test('an invite the mail server refuses is rolled back and reported as outcome_u
 test('list_notifications caps long messages and mark_notifications_read needs 1 to 100 ids', async () => {
   await Notification.deleteMany({});
   const long = await Notification.create({
-    type: 'sheet_sync_failed',
+    type: 'invite_failed',
     severity: 'error',
-    title: 'Sheet sync failed',
+    title: 'Onboarding invite could not be sent',
     message: `Google said: ${'x'.repeat(2000)}`,
     user: bob._id,
   });

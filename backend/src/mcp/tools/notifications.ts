@@ -14,13 +14,23 @@ function capMessage(message: string): string {
   return message.length > MAX_NOTIFICATION_MESSAGE ? `${message.slice(0, MAX_NOTIFICATION_MESSAGE - 1)}…` : message;
 }
 
+const SYNC_TYPES = new Set(['sheet_sync_failed', 'drive_sync_failed']);
+const SYNC_DETAIL_HIDDEN = 'The error details are shown only in the dashboard notifications.';
+
+function safeMessage(item: NotificationItem): string {
+  if (!SYNC_TYPES.has(item.type)) return item.message;
+  const fixed = /^.*?after \d+ attempts\./.exec(item.message);
+  if (fixed && fixed[0].length === item.message.length) return item.message;
+  return fixed ? `${fixed[0]} ${SYNC_DETAIL_HIDDEN}` : `${item.title}. ${SYNC_DETAIL_HIDDEN}`;
+}
+
 function notificationOut(item: NotificationItem) {
   return {
     id: item.id,
     type: item.type,
     severity: item.severity,
     title: item.title,
-    message: capMessage(item.message),
+    message: capMessage(safeMessage(item)),
     read: item.read,
     createdAt: toDateIST(item.createdAt),
     person: item.person,
@@ -36,6 +46,7 @@ export const listNotificationsTool = defineTool({
     'or a Google Sheet / Drive sync that failed. Newest first, paged with cursor; set unreadOnly to see only new ones.',
     `Returns id, type, severity, title, message (cut to ${MAX_NOTIFICATION_MESSAGE} characters), read, created time, the person involved and the related onboarding id`,
     '(use it with get_onboarding_progress), plus the total number of unread notifications.',
+    'The technical error text of Sheet / Drive sync failures is left out because it can contain document names or answers; the dashboard shows it.',
     'Notifications are shared by all admins. Related: mark_notifications_read.',
   ].join(' '),
   scope: 'admin.read',
