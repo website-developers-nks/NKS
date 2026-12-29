@@ -13,6 +13,7 @@ import { recordAudit, adminActor, requestContext } from '../../services/audit-lo
 import { ServiceError } from '../../services/admin/actor';
 import { checkAdminPassword, loginLimiter, sendLoginOtp, verifyLoginOtp } from '../../services/admin/login.service';
 import { handleServiceError } from '../../routes/service-response';
+import { MongoRateLimitStore } from '../../lib/mongo-rate-limit-store';
 import { McpConfig, getMcpConfig } from '../config';
 import { MCP_SCOPES, createAuthCode } from './provider';
 import { randomToken, sha256 } from './secrets';
@@ -202,9 +203,10 @@ async function loadRequestAndAdmin(req: Request, res: Response, next: NextFuncti
     const authRequest = await findOpenRequest((req.body as { requestId?: unknown } | undefined)?.requestId);
     if (!authRequest) throw requestNotFound();
     const admin = await resolveAdmin(req, authRequest);
-    if (!admin) throw new ServiceError(401, 'Sign in to continue.', 'not_signed_in');
+    const decision = (req.body as { decision?: unknown } | undefined)?.decision;
+    if (!admin && decision !== 'deny') throw new ServiceError(401, 'Sign in to continue.', 'not_signed_in');
     locals(res).authRequest = authRequest;
-    locals(res).admin = admin;
+    locals(res).admin = admin ?? undefined;
     next();
   } catch (err) {
     handleServiceError(res, err, 'mcp/consent/decision', 'Could not record your choice.');
@@ -212,11 +214,16 @@ async function loadRequestAndAdmin(req: Request, res: Response, next: NextFuncti
 }
 
 const decisionLimiter = rateLimit({
+  store: new MongoRateLimitStore('mcp-decision'),
+  passOnStoreError: true,
   windowMs: 60 * 1000,
   max: 20,
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (_req: Request, res: Response) => `admin:${String(locals(res).admin?._id)}`,
+  keyGenerator: (_req: Request, res: Response) => {
+    const admin = locals(res).admin;
+    return admin ? `admin:${String(admin._id)}` : `request:${String(locals(res).authRequest?._id)}`;
+  },
   message: { error: 'Too many attempts. Wait a minute and try again.' },
 });
 
@@ -314,7 +321,7 @@ router.post('/verify-otp', requireTrustedOrigin, loginLimiter, async (req: Reque
 router.post('/decision', requireTrustedOrigin, loadRequestAndAdmin, decisionLimiter, async (req: Request, res: Response) => {
   const { decision, scopes } = (req.body ?? {}) as { decision?: unknown; scopes?: unknown };
   const authRequest = locals(res).authRequest!;
-  const admin = locals(res).admin!;
+  const admin = locals(res).admin;
   try {
     if (decision !== 'allow' && decision !== 'deny') {
       throw new ServiceError(400, 'decision must be allow or deny.', 'invalid_decision');
@@ -322,6 +329,7 @@ router.post('/decision', requireTrustedOrigin, loadRequestAndAdmin, decisionLimi
 
     let granted: string[] = [];
     if (decision === 'allow') {
+      if (!admin) throw new ServiceError(401, 'Sign in to continue.', 'not_signed_in');
       const described = await describeAdmin(admin);
       if (!described.hasAiPermission) {
         throw new ServiceError(
@@ -347,6 +355,7 @@ router.post('/decision', requireTrustedOrigin, loadRequestAndAdmin, decisionLimi
       return;
     }
 
+    if (!admin) throw new ServiceError(401, 'Sign in to continue.', 'not_signed_in');
     const clientName = await clientNameFor(claimed.clientId);
     const grant = await upsertGrant(admin, claimed.clientId, clientName, granted);
     await McpClient.updateOne({ clientId: claimed.clientId }, { $set: { hasGrant: true } });

@@ -282,6 +282,22 @@ test('deny redirects with access_denied and the state', async () => {
   assert.equal(again.status, 404);
 });
 
+test('deny works before sign-in but allow still needs an admin', async () => {
+  const requestId = await newRequest({ state: 'anon' });
+  const allow = await call('POST', '/api/mcp/oauth/decision', { requestId, decision: 'allow', scopes: ['admin.read'] });
+  assert.equal(allow.status, 401);
+  assert.equal(allow.body.reason, 'not_signed_in');
+  const deny = await call('POST', '/api/mcp/oauth/decision', { requestId, decision: 'deny', scopes: [] });
+  assert.equal(deny.status, 200, JSON.stringify(deny.body));
+  const redirect = new URL(String(deny.body.redirect));
+  assert.equal(redirect.searchParams.get('error'), 'access_denied');
+  assert.equal(redirect.searchParams.get('state'), 'anon');
+  const again = await call('POST', '/api/mcp/oauth/decision', { requestId, decision: 'deny', scopes: [] });
+  assert.equal(again.status, 404);
+  const noOrigin = await call('POST', '/api/mcp/oauth/decision', { requestId: await newRequest(), decision: 'deny', scopes: [] }, { origin: null });
+  assert.equal(noOrigin.status, 403);
+});
+
 test('admin without use_ai_connector gets 403 missing_ai_permission', async () => {
   const requestId = await newRequest();
   const view = await call('GET', `/api/mcp/oauth/requests/${encodeURIComponent(requestId)}`, undefined, { cookie: 'admin-auth=dash-key-plain' });

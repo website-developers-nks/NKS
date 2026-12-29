@@ -37,6 +37,8 @@ document.addEventListener('DOMContentLoaded', function () {
   var consentStatus = document.getElementById('mcpa-consent-status');
 
   var noPermissionCancel = document.getElementById('mcpa-no-permission-cancel');
+  var loginCancel = document.getElementById('mcpa-login-cancel');
+  var otpCancel = document.getElementById('mcpa-otp-cancel');
   var noPermissionStatus = document.getElementById('mcpa-no-permission-status');
 
   var STATE_ANNOUNCEMENTS = {
@@ -184,7 +186,7 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   function setChoicesDisabled(disabled) {
-    [allowRead, allowWrite, denyBtn, noPermissionCancel].forEach(function (btn) {
+    [allowRead, allowWrite, denyBtn, noPermissionCancel, loginCancel, otpCancel].forEach(function (btn) {
       btn.disabled = disabled;
     });
   }
@@ -315,6 +317,14 @@ document.addEventListener('DOMContentLoaded', function () {
 
   noPermissionCancel.addEventListener('click', function () {
     decide('deny', [], noPermissionStatus);
+  });
+
+  loginCancel.addEventListener('click', function () {
+    decide('deny', [], loginStatus);
+  });
+
+  otpCancel.addEventListener('click', function () {
+    decide('deny', [], otpStatus);
   });
 
   load();

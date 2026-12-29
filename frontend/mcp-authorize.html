@@ -17,11 +17,11 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap">
 
-  <link rel="stylesheet" href="css/styles.css?v=1798528776">
-  <link rel="stylesheet" href="css/accessibility.css?v=1798528776">
+  <link rel="stylesheet" href="css/styles.css?v=1798529580">
+  <link rel="stylesheet" href="css/accessibility.css?v=1798529580">
 
-  <link rel="stylesheet" href="css/admin.css?v=1798528776">
-  <script src="js/mcp-authorize.js?v=1798528776"></script>
+  <link rel="stylesheet" href="css/admin.css?v=1798529580">
+  <script src="js/mcp-authorize.js?v=1798529580"></script>
 </head>
 <body>
   <div id="particles-bg"></div>
@@ -68,7 +68,7 @@
 
   <main class="admin-section" id="main-content">
     <div class="container">
-      <p class="sr-only" id="mcpa-announcer" aria-live="polite" aria-atomic="true"></p>
+      <p class="sr-only" id="mcpa-announcer" role="status" aria-live="polite" aria-atomic="true"></p>
 
       <div class="admin-card admin-panel text-center" id="mcpa-loading-panel" data-state="loading">
         <div class="admin-icon is-spinner" aria-hidden="true"></div>
@@ -107,7 +107,8 @@
             <input type="password" id="mcpa-password" name="password" autocomplete="current-password" required aria-describedby="mcpa-login-status">
           </div>
           <button type="submit" class="form-submit" id="mcpa-login-submit">Log In</button>
-          <div class="form-status" id="mcpa-login-status" role="alert" aria-live="polite"></div>
+          <button type="button" class="markdown-preview-btn mcpa-center mcpa-cancel" id="mcpa-login-cancel">Cancel</button>
+          <div class="form-status" id="mcpa-login-status" role="alert"></div>
         </form>
       </div>
 
@@ -127,7 +128,8 @@
           </div>
           <button type="submit" class="form-submit" id="mcpa-otp-submit">Verify</button>
           <button type="button" class="markdown-preview-btn mcpa-center" id="mcpa-otp-back">Back to login</button>
-          <div class="form-status" id="mcpa-otp-status" role="alert" aria-live="polite"></div>
+          <button type="button" class="markdown-preview-btn mcpa-center mcpa-cancel" id="mcpa-otp-cancel">Cancel</button>
+          <div class="form-status" id="mcpa-otp-status" role="alert"></div>
         </form>
       </div>
 
@@ -142,7 +144,7 @@
         <p class="body-text mb-16">You are signed in as <strong class="mcpa-admin-name"></strong> (<span class="mcpa-admin-email"></span>), but your permission group does not include <strong>Use AI connector</strong>.</p>
         <p class="body-text mb-24">Ask an admin with Manage Permissions to turn on Use AI connector for your group.</p>
         <button type="button" class="btn-secondary" id="mcpa-no-permission-cancel">Cancel and go back</button>
-        <div class="form-status" id="mcpa-no-permission-status" role="alert" aria-live="polite"></div>
+        <div class="form-status" id="mcpa-no-permission-status" role="alert"></div>
       </div>
 
       <div class="admin-card admin-panel" id="mcpa-consent-panel" data-state="consent" hidden>
@@ -180,7 +182,7 @@
           </ul>
         </div>
 
-        <div class="form-status" id="mcpa-consent-status" role="alert" aria-live="polite"></div>
+        <div class="form-status" id="mcpa-consent-status" role="alert"></div>
       </div>
 
       <div class="admin-card admin-panel text-center" id="mcpa-done-panel" data-state="done" hidden>
@@ -216,8 +218,8 @@
     </div>
   </footer>
 
-  <script src="js/vendor/three.min.js?v=1798528776"></script>
-  <script src="js/bundle-b.js?v=1798528776"></script>
+  <script src="js/vendor/three.min.js?v=1798529580"></script>
+  <script src="js/bundle-b.js?v=1798529580"></script>
 
 </body>
 </html>
