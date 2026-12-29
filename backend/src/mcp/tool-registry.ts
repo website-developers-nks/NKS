@@ -13,7 +13,8 @@ export type McpScope = 'admin.read' | 'admin.write';
 export type ToolAuditPolicy = 'always' | 'personal-data' | 'never';
 
 export const TOOL_TIMEOUT_MS = 20_000;
-export const TIMEOUT_MESSAGE = 'This took too long. Nothing more will be done for this request.';
+export const TIMEOUT_MESSAGE =
+  'This took too long and was stopped. Check the result before trying again, because part of it may already have been done.';
 export const PERMISSION_MESSAGE = 'Your permission group does not allow this. Ask an admin with Manage Permissions.';
 export const SCOPE_MESSAGE = 'This AI connection only allows reading. Reconnect and allow read and actions to do this.';
 
@@ -59,13 +60,18 @@ export function toolVisible(def: ToolDef, ctx: McpContext): boolean {
   return scopeAllowed(def, ctx) && permissionAllowed(def, ctx);
 }
 
-async function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+async function withTimeout<T>(work: (signal: AbortSignal) => Promise<T>, timeoutMs: number): Promise<T> {
+  const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new ServiceError(504, TIMEOUT_MESSAGE, 'timeout')), timeoutMs);
+    timer = setTimeout(() => {
+      const err = new ServiceError(504, TIMEOUT_MESSAGE, 'timeout');
+      reject(err);
+      controller.abort(err);
+    }, timeoutMs);
   });
   try {
-    return await Promise.race([work, timeout]);
+    return await Promise.race([Promise.resolve().then(() => work(controller.signal)), timeout]);
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -115,7 +121,7 @@ async function runTool(def: ToolDef, input: unknown, ctx: McpContext, timeoutMs:
   try {
     if (!scopeAllowed(def, ctx)) throw new ServiceError(403, SCOPE_MESSAGE, 'insufficient_scope');
     if (!permissionAllowed(def, ctx)) throw new ServiceError(403, PERMISSION_MESSAGE, 'missing_permission');
-    const value = await withTimeout(Promise.resolve().then(() => def.handler(input, ctx)), timeoutMs);
+    const value = await withTimeout((signal) => def.handler(input, { ...ctx, signal }), timeoutMs);
     result = value;
     const structured = def.output ? pickOutput(def.output, value.structured) : value.structured;
     response = { content: [{ type: 'text', text: value.summary }] };

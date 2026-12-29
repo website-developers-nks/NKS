@@ -13,6 +13,7 @@ import { MCP_SCOPES, McpOAuthProvider } from './auth/provider';
 import { verifyToken, McpContextBase } from './auth/verify-token';
 import { McpContext, buildContext } from './context';
 import { jsonRpcError } from './errors';
+import { mcpLog } from './log';
 import { mcpDailyLimit, mcpGrantLimiter, mcpIpLimiter, oauthRateLimits } from './limits';
 import { createMcpServer, SERVER_TITLE } from './server';
 
@@ -70,7 +71,7 @@ function requireMcpEnabled(_req: Request, res: Response, next: NextFunction): vo
   try {
     config = getMcpConfig();
   } catch (err) {
-    console.error('[mcp] configuration error', (err as Error).message);
+    mcpLog(`[mcp] configuration error ${(err as Error).message}`, 'error');
     res.status(503).json(TURNED_OFF);
     return;
   }
@@ -129,7 +130,7 @@ function wellKnown(build: (config: McpConfig) => object): RequestHandler {
     try {
       res.json(build(getMcpConfig()));
     } catch (err) {
-      console.error('[mcp] discovery unavailable', (err as Error).message);
+      mcpLog(`[mcp] discovery unavailable ${(err as Error).message}`, 'error');
       res.status(404).json({ error: 'Not found' });
     }
   };
@@ -149,7 +150,7 @@ function requestLog(req: Request, res: Response, next: NextFunction): void {
     const label = ctx?.stats?.tool ?? rpcLabel(req.body) ?? '-';
     const adminId = ctx ? String(ctx.admin._id) : '-';
     const ok = res.statusCode < 400 && ctx?.stats?.toolOutcome !== 'error';
-    console.log(`[mcp] ${label} ${adminId} ${ok ? 'ok' : 'error'} ${Date.now() - started}ms`);
+    mcpLog(`[mcp] ${label} ${adminId} ${ok ? 'ok' : 'error'} ${Date.now() - started}ms`);
   });
   next();
 }
@@ -194,7 +195,7 @@ async function bearer(req: Request, res: Response, next: NextFunction): Promise<
       unauthorized(res, config, err.message, true);
       return;
     }
-    console.error('[mcp] token check failed', (err as Error).message);
+    mcpLog(`[mcp] token check failed ${(err as Error).message}`, 'error');
     res.status(500).json(jsonRpcError(-32603, 'Internal error'));
     return;
   }
@@ -214,7 +215,7 @@ async function handleMcpPost(req: Request, res: Response): Promise<void> {
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
   } catch (err) {
-    console.error('[mcp] request failed', (err as Error).message);
+    mcpLog(`[mcp] request failed ${(err as Error).message}`, 'error');
     if (!res.headersSent) res.status(500).json(jsonRpcError(-32603, 'Internal error'));
   }
 }
@@ -233,7 +234,7 @@ function mcpErrors(err: unknown, req: Request, res: Response, next: NextFunction
     res.status(400).json(jsonRpcError(-32700, 'Parse error'));
     return;
   }
-  console.error('[mcp] request error', failure?.message);
+  mcpLog(`[mcp] request error ${failure?.message}`, 'error');
   res.status(500).json(jsonRpcError(-32603, 'Internal error'));
 }
 

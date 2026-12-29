@@ -1,5 +1,6 @@
 import { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { ServiceError } from '../services/admin/actor';
+import { mcpLog } from './log';
 
 export const UNKNOWN_TOOL_ERROR = 'Something went wrong. Nothing was changed.';
 
@@ -11,7 +12,7 @@ export function toToolError(err: unknown): CallToolResult {
       structuredContent: { error: err.message, reason: err.reason ?? 'error' },
     };
   }
-  console.error('[mcp] tool failed', err instanceof Error ? err.message : String(err));
+  mcpLog(`[mcp] tool failed ${err instanceof Error ? err.message : String(err)}`, 'error');
   return {
     isError: true,
     content: [{ type: 'text', text: UNKNOWN_TOOL_ERROR }],

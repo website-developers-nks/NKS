@@ -24,6 +24,7 @@ import { defineTool } from '../../src/mcp/tool-registry';
 import { toolDefinitions } from '../../src/mcp/server';
 import { consumeSendQuota } from '../../src/mcp/limits';
 import { ServiceError } from '../../src/services/admin/actor';
+import { setMcpLogger } from '../../src/mcp/log';
 
 const PUBLIC_BASE = 'https://admin.example.com';
 const RESOURCE = `${PUBLIC_BASE}/api/mcp`;
@@ -40,6 +41,16 @@ let adaGrant: IMcpGrant;
 let noEmailGrant: IMcpGrant;
 
 const openClients: Client[] = [];
+const logged: string[] = [];
+
+async function waitForLog(pattern: RegExp): Promise<string | undefined> {
+  for (let i = 0; i < 50; i++) {
+    const line = logged.find((entry) => pattern.test(entry));
+    if (line) return line;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return undefined;
+}
 
 async function tokenFor(grant: IMcpGrant, scopes: string[]): Promise<string> {
   const tokens = await issueTokens(grant, scopes, undefined, { config: getMcpConfig() });
@@ -77,6 +88,7 @@ function pkcePair() {
 }
 
 before(async () => {
+  setMcpLogger((line) => logged.push(line));
   process.env.MCP_ENABLED = 'true';
   process.env.PUBLIC_BASE_URL = PUBLIC_BASE;
   process.env.MCP_ALLOW_LOCALHOST_REDIRECTS = 'true';
@@ -152,6 +164,7 @@ before(async () => {
 });
 
 beforeEach(async () => {
+  logged.length = 0;
   process.env.MCP_ENABLED = 'true';
   process.env.PUBLIC_BASE_URL = PUBLIC_BASE;
   await PermissionGroup.updateOne(
@@ -174,6 +187,7 @@ test('no token gives 401 with the exact WWW-Authenticate header', async () => {
   assert.equal(res.status, 401);
   assert.equal(res.headers.get('www-authenticate'), `Bearer resource_metadata="${METADATA_URL}", scope="admin.read"`);
   assert.equal(res.headers.get('access-control-allow-origin'), '*');
+  assert.match((await waitForLog(/^\[mcp\] /)) ?? '', /^\[mcp\] - - error \d+ms$/);
 });
 
 test('an unknown token gives 401 invalid_token', async () => {
@@ -261,6 +275,9 @@ test('a tool call returns only the declared output and is audited via AI', async
   assert.deepEqual(entry.meta?.targetIds, ['t1']);
   assert.equal(typeof entry.meta?.durationMs, 'number');
   assert.ok(!JSON.stringify(entry.meta).includes('hello'));
+  const line = await waitForLog(/^\[mcp\] test_write_tool /);
+  assert.match(line ?? '', new RegExp(`^\\[mcp\\] test_write_tool ${String(ada._id)} ok \\d+ms$`));
+  assert.ok(!logged.some((entry) => entry.includes('nksa_') || entry.includes('hello')));
 });
 
 test('re-consent narrowing applies to tokens immediately', async () => {

@@ -13,6 +13,7 @@ export type McpContext = McpContextBase & {
   actor: AdminActor;
   requestId: string;
   stats?: McpRequestStats;
+  signal?: AbortSignal;
 };
 
 export function buildContext(base: McpContextBase, req: Request): McpContext {

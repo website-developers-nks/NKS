@@ -13,8 +13,10 @@ import { McpContext } from '../../src/mcp/context';
 import { ToolDef, defineTool, registerTools } from '../../src/mcp/tool-registry';
 import { pickOutput } from '../../src/mcp/output';
 import { toToolError } from '../../src/mcp/errors';
+import { setMcpLogger } from '../../src/mcp/log';
 
 let stop: () => Promise<void>;
+const logged: string[] = [];
 
 const admin = { _id: '507f1f77bcf86cd799439011', email: 'a@x.com', firstName: 'Ada', lastName: 'Admin' } as unknown as IUser;
 
@@ -61,10 +63,12 @@ async function clientFor(ctx: McpContext, defs: ToolDef[], timeoutMs?: number) {
 }
 
 before(async () => {
+  setMcpLogger((line) => logged.push(line));
   stop = (await startTestDb()).stop;
 });
 
 beforeEach(async () => {
+  logged.length = 0;
   await AuditLog.deleteMany({});
 });
 
@@ -87,16 +91,44 @@ test('registerTools registers only tools allowed by scope and permission', async
   assert.deepEqual(listed, ['read_any', 'write_any', 'write_users']);
 });
 
-test('a slow tool is cut off with a timeout error', async () => {
-  const slow = tool('slow', { handler: () => new Promise(() => undefined) });
+test('a slow tool is aborted through its signal and reported as a timeout', async () => {
+  const message = 'This took too long and was stopped. Check the result before trying again, because part of it may already have been done.';
+  let seen: AbortSignal | undefined;
+  let abortedAt: number | undefined;
+  const slow = tool('slow', {
+    handler: (_input: unknown, ctx: McpContext) =>
+      new Promise((_resolve, reject) => {
+        seen = ctx.signal;
+        ctx.signal?.addEventListener('abort', () => {
+          abortedAt = Date.now();
+          reject(new Error('aborted'));
+        });
+      }),
+  });
+  const started = Date.now();
   const { client } = await clientFor(context([]), [slow], 50);
   const result = await client.callTool({ name: 'slow', arguments: {} });
+  assert.ok(seen, 'handler received a signal');
+  assert.equal(seen.aborted, true);
+  assert.ok(abortedAt !== undefined && abortedAt - started < 5000);
   assert.equal(result.isError, true);
-  assert.deepEqual(result.content, [{ type: 'text', text: 'This took too long. Nothing more will be done for this request.' }]);
-  assert.deepEqual(result.structuredContent, {
-    error: 'This took too long. Nothing more will be done for this request.',
-    reason: 'timeout',
+  assert.deepEqual(result.content, [{ type: 'text', text: message }]);
+  assert.deepEqual(result.structuredContent, { error: message, reason: 'timeout' });
+});
+
+test('a fast tool gets a signal that is never aborted', async () => {
+  let seen: AbortSignal | undefined;
+  const fast = tool('fast', {
+    handler: async (_input: unknown, ctx: McpContext) => {
+      seen = ctx.signal;
+      return { structured: { ok: true }, summary: 'ok' };
+    },
   });
+  const { client } = await clientFor(context([]), [fast], 50);
+  await client.callTool({ name: 'fast', arguments: {} });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.ok(seen);
+  assert.equal(seen.aborted, false);
 });
 
 test('service errors map to tool errors and unknown errors are hidden', async () => {
@@ -118,6 +150,7 @@ test('service errors map to tool errors and unknown errors are hidden', async ()
   assert.equal(b.isError, true);
   assert.deepEqual(b.content, [{ type: 'text', text: 'Something went wrong. Nothing was changed.' }]);
   assert.ok(!JSON.stringify(b).includes('exploded'));
+  assert.deepEqual(logged, ['[mcp] tool failed database exploded at /secret/path']);
 });
 
 test('errors from tools with an output schema stay readable by SDK clients', async () => {
@@ -149,6 +182,7 @@ test('toToolError maps ServiceError and unknown errors', () => {
   assert.deepEqual(a.structuredContent, { error: 'Bad.', reason: 'bad' });
   const b = toToolError('weird');
   assert.deepEqual(b.content, [{ type: 'text', text: 'Something went wrong. Nothing was changed.' }]);
+  assert.deepEqual(logged, ['[mcp] tool failed weird']);
 });
 
 test('audit policy: always audits failures, personal-data audits successes only, never skips', async () => {

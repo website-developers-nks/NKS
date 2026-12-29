@@ -5,6 +5,7 @@ import { MongoRateLimitStore } from '../lib/mongo-rate-limit-store';
 import { ServiceError } from '../services/admin/actor';
 import { jsonRpcError } from './errors';
 import { McpContext } from './context';
+import { mcpLog } from './log';
 
 export const GRANT_PER_MINUTE = 120;
 export const GRANT_PER_DAY = 2000;
@@ -83,7 +84,7 @@ export async function mcpDailyLimit(_req: Request, res: Response, next: NextFunc
   try {
     count = await incrementUsage(dayKey(ctx.grantId, new Date()), 2 * DAY_MS, new Date());
   } catch (err) {
-    console.error('[mcp] daily usage count failed', (err as Error).message);
+    mcpLog(`[mcp] daily usage count failed ${(err as Error).message}`, 'error');
     next();
     return;
   }
