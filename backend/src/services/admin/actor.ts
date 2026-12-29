@@ -2,11 +2,13 @@ import { Request } from 'express';
 import { IUser } from '../../db/models/user.model';
 import { Permission } from '../../db/models/permission-group.model';
 import { getAdminPermissions } from '../../middleware/admin-auth.middleware';
+import { requestContext } from '../audit-log.service';
 
 export interface AdminActor {
   admin: IUser;
   permissions: Permission[];
   via?: { kind: 'mcp'; clientName: string; grantId: string };
+  context?: { ip?: string; userAgent?: string };
 }
 
 export class ServiceError extends Error {
@@ -47,5 +49,5 @@ export async function actorFromRequest(req: Request): Promise<AdminActor> {
   if (!admin) throw new ServiceError(401, 'Unauthorized.', 'no_cookie');
   const permissions = req.adminPermissions ?? (await getAdminPermissions(admin));
   req.adminPermissions = permissions;
-  return { admin, permissions };
+  return { admin, permissions, context: requestContext(req) };
 }

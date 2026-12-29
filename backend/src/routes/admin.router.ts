@@ -90,6 +90,21 @@ import {
 } from '../services/audit-log.service';
 import { isBotToken, hasDefaultBot, defaultBotToken, describeBot } from '../lib/slack';
 import { targetOf } from '../services/slack-notify.service';
+import { actorFromRequest, ServiceError } from '../services/admin/actor';
+import { sendServiceResult, handleServiceError } from './service-response';
+import { createPlainUser, listUserDirectory, listUsers } from '../services/admin/users.service';
+import {
+  listGroups,
+  getGroup,
+  createGroup,
+  updateGroup,
+  deleteGroup,
+  addMembers,
+  removeMember,
+  setFields,
+  groupFieldValues,
+} from '../services/admin/groups.service';
+import { OnboardingStatus, onboardingStatus } from '../services/admin/onboarding-status';
 
 const router = Router();
 
@@ -121,7 +136,6 @@ const ONBOARDING_DOC_FIELDS = [
   'bankDoc',
 ];
 
-type OnboardingStatus = 'pending' | 'completed' | 'expired';
 const ONBOARDING_STATUS_ORDER: Record<OnboardingStatus, number> = { pending: 0, expired: 1, completed: 2 };
 
 function unknownPlaceholderMessage(names: string[], allowedKeys: readonly string[] = EMAIL_PLACEHOLDERS): string {
@@ -142,28 +156,6 @@ function fillContentHtml(html: string, values: PlaceholderValues) {
   if (!hasBlocks(html)) return rendered;
   const repaired = sanitizeHtml(rendered.text, EXTRA_CONTENT_SANITIZE_OPTIONS).replace(/<p>\s*<\/p>\s*/g, '');
   return { text: repaired, missing: rendered.missing };
-}
-
-const MAX_GROUP_FIELDS = 30;
-const MAX_FIELD_VALUE_LENGTH = 1000;
-const RESERVED_FIELD_KEYS = new Set([...EMAIL_PLACEHOLDERS.map((key) => key.toLowerCase()), 'if', 'else']);
-
-function fieldKeyFromLabel(label: string): string {
-  const words = label.normalize('NFKD').replace(/[^A-Za-z0-9 ]+/g, ' ').trim().split(/\s+/).filter(Boolean);
-  const key = words
-    .map((word, index) => (index === 0 ? word.charAt(0).toLowerCase() : word.charAt(0).toUpperCase()) + word.slice(1))
-    .join('');
-  return /^[0-9]/.test(key) ? `field${key}` : key;
-}
-
-function groupFieldValues(group: { fields?: { key: string }[]; memberValues?: Map<string, Map<string, string>> | Record<string, Record<string, string>> }, userId: string): Record<string, string> {
-  const raw = group.memberValues instanceof Map ? group.memberValues.get(userId) : group.memberValues?.[userId];
-  const own: Record<string, string> = {};
-  for (const field of group.fields ?? []) {
-    const value = raw instanceof Map ? raw.get(field.key) : raw?.[field.key];
-    own[field.key] = typeof value === 'string' ? value : '';
-  }
-  return own;
 }
 
 const MAX_BULK_EMAIL_RECIPIENTS = 300;
@@ -292,6 +284,20 @@ router.post('/create-user', requireAdminAuth, requirePermission(Permission.Manag
   }
 
   const makeAdmin = isAdmin === true;
+
+  if (!makeAdmin) {
+    try {
+      const actor = await actorFromRequest(req);
+      sendServiceResult(res, 201, await createPlainUser(actor, { email, firstName, lastName }));
+    } catch (err) {
+      if (err instanceof ServiceError && err.reason === 'duplicate_email') {
+        res.status(409).json({ error: err.message });
+        return;
+      }
+      handleServiceError(res, err, 'admin/create-user', 'Failed to create user.');
+    }
+    return;
+  }
 
   if (makeAdmin && !permissionGroupId) {
     res.status(400).json({ error: 'A permission group is required for admin users.' });
@@ -1537,31 +1543,12 @@ router.get(
   '/users',
   requireAdminAuth,
   requirePermission(Permission.ManageUsers, Permission.ManagePermissions),
-  async (_req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     try {
-      const users = await User.find(
-        {},
-        { _id: 1, email: 1, firstName: 1, lastName: 1, isAdmin: 1, permissionGroup: 1, createdAt: 1 },
-      )
-        .populate<{ permissionGroup: IPermissionGroup }>('permissionGroup', 'name')
-        .sort({ createdAt: -1 })
-        .lean();
-
-      res.json(users.map((u) => {
-        const group = u.permissionGroup as IPermissionGroup | undefined;
-        return {
-          id: u._id.toString(),
-          email: u.email,
-          firstName: u.firstName,
-          lastName: u.lastName,
-          isAdmin: !!u.isAdmin,
-          permissionGroup: group ? { id: (group._id as object).toString(), name: group.name } : null,
-          createdAt: u.createdAt,
-        };
-      }));
+      const actor = await actorFromRequest(req);
+      sendServiceResult(res, 200, await listUsers(actor));
     } catch (err) {
-      console.error('[admin/users]', err);
-      res.status(500).json({ error: 'Failed to fetch users.' });
+      handleServiceError(res, err, 'admin/users', 'Failed to fetch users.');
     }
   },
 );
@@ -2339,7 +2326,6 @@ router.post(
   },
 );
 
-const MAX_GROUP_NAME_LENGTH = 80;
 const MAX_CC_PER_MEMBER = 10;
 
 async function parseGroupAttachments(
@@ -2408,75 +2394,16 @@ function parseMemberCc(
 
   return { entries };
 }
-const MAX_GROUP_DESCRIPTION_LENGTH = 300;
-
-function serializeUserGroup(group: IUserGroup) {
-  return {
-    id: (group._id as object).toString(),
-    name: group.name,
-    description: group.description ?? null,
-    memberCount: group.members?.length ?? 0,
-    createdAt: group.createdAt,
-    updatedAt: group.updatedAt,
-  };
-}
-
-function parseGroupFields(body: { name?: unknown; description?: unknown }, requireName: boolean) {
-  const fields: { name?: string; description?: string } = {};
-
-  if (body.name !== undefined || requireName) {
-    const name = typeof body.name === 'string' ? body.name.trim() : '';
-    if (!name) return { error: 'A group name is required.' };
-    if (name.length > MAX_GROUP_NAME_LENGTH) return { error: `Group names can be at most ${MAX_GROUP_NAME_LENGTH} characters.` };
-    fields.name = name;
-  }
-
-  if (body.description !== undefined) {
-    const description = typeof body.description === 'string' ? body.description.trim() : '';
-    if (description.length > MAX_GROUP_DESCRIPTION_LENGTH) {
-      return { error: `Descriptions can be at most ${MAX_GROUP_DESCRIPTION_LENGTH} characters.` };
-    }
-    fields.description = description;
-  }
-
-  return { fields };
-}
-
-async function findUsersByIds(raw: unknown): Promise<{ error: string; status: number } | { ids: Types.ObjectId[] }> {
-  if (!Array.isArray(raw)) return { error: 'userIds must be a list.', status: 400 };
-  const ids = [...new Set(raw.map(String))];
-  if (ids.some((id) => !Types.ObjectId.isValid(id))) return { error: 'Invalid user id.', status: 400 };
-  const found = await User.find({ _id: { $in: ids } }, { _id: 1 }).lean();
-  if (found.length !== ids.length) {
-    return { error: 'Some of those users no longer exist. Reload the list and try again.', status: 404 };
-  }
-  return { ids: ids.map((id) => new Types.ObjectId(id)) };
-}
-
-function isDuplicateKey(err: unknown) {
-  return (err as { code?: number })?.code === 11000;
-}
-
 router.get(
   '/user-directory',
   requireAdminAuth,
   requirePermission(Permission.ManageUsers, Permission.EmailUsers),
-  async (_req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     try {
-      const users = await User.find({}, { email: 1, firstName: 1, lastName: 1, isAdmin: 1 })
-        .sort({ firstName: 1, lastName: 1 })
-        .collation({ locale: 'en' })
-        .lean();
-      res.json(users.map((user) => ({
-        id: user._id.toString(),
-        email: user.email,
-        firstName: user.firstName,
-        lastName: user.lastName,
-        isAdmin: user.isAdmin,
-      })));
+      const actor = await actorFromRequest(req);
+      sendServiceResult(res, 200, await listUserDirectory(actor));
     } catch (err) {
-      console.error('[admin/user-directory]', err);
-      res.status(500).json({ error: 'Failed to fetch users.' });
+      handleServiceError(res, err, 'admin/user-directory', 'Failed to fetch users.');
     }
   },
 );
@@ -2485,13 +2412,12 @@ router.get(
   '/user-groups',
   requireAdminAuth,
   requirePermission(Permission.ManageUsers, Permission.EmailUsers),
-  async (_req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     try {
-      const groups = await UserGroup.find().sort({ name: 1 }).collation({ locale: 'en' });
-      res.json(groups.map(serializeUserGroup));
+      const actor = await actorFromRequest(req);
+      sendServiceResult(res, 200, await listGroups(actor));
     } catch (err) {
-      console.error('[admin/user-groups]', err);
-      res.status(500).json({ error: 'Failed to fetch groups.' });
+      handleServiceError(res, err, 'admin/user-groups', 'Failed to fetch groups.');
     }
   },
 );
@@ -2501,36 +2427,13 @@ router.post(
   requireAdminAuth,
   requirePermission(Permission.ManageUsers),
   async (req: Request, res: Response) => {
-    const parsed = parseGroupFields(req.body ?? {}, true);
-    if ('error' in parsed) {
-      res.status(400).json({ error: parsed.error });
-      return;
-    }
-
     try {
-      let members: Types.ObjectId[] = [];
-      if ((req.body as { memberIds?: unknown }).memberIds !== undefined) {
-        const found = await findUsersByIds((req.body as { memberIds?: unknown }).memberIds);
-        if ('error' in found) {
-          res.status(found.status).json({ error: found.error });
-          return;
-        }
-        members = found.ids;
-      }
-
-      const group = await UserGroup.create({
-        ...parsed.fields,
-        members,
-        createdBy: req.admin!._id,
-      });
-      res.status(201).json(serializeUserGroup(group));
+      const actor = await actorFromRequest(req);
+      const body = (req.body ?? {}) as { name?: unknown; description?: unknown; memberIds?: unknown };
+      const group = await createGroup(actor, { name: body.name, description: body.description, memberIds: body.memberIds });
+      sendServiceResult(res, 201, group);
     } catch (err) {
-      if (isDuplicateKey(err)) {
-        res.status(409).json({ error: 'A group with that name already exists.' });
-        return;
-      }
-      console.error('[admin/user-groups create]', err);
-      res.status(500).json({ error: 'Failed to create the group.' });
+      handleServiceError(res, err, 'admin/user-groups create', 'Failed to create the group.');
     }
   },
 );
@@ -2541,48 +2444,30 @@ router.get(
   requirePermission(Permission.ManageUsers, Permission.EmailUsers),
   async (req: Request, res: Response) => {
     const { id } = req.params as { id: string };
-    if (!Types.ObjectId.isValid(id)) {
-      res.status(400).json({ error: 'Invalid group id.' });
-      return;
-    }
-
     try {
-      const group = await UserGroup.findById(id);
-      if (!group) {
-        res.status(404).json({ error: 'Group not found.' });
-        return;
-      }
-
-      const members = await User.find(
-        { _id: { $in: group.members } },
-        { email: 1, firstName: 1, lastName: 1, isAdmin: 1, createdAt: 1 },
-      )
-        .sort({ firstName: 1, lastName: 1 })
-        .collation({ locale: 'en' })
-        .lean();
-
-      const creator = group.createdBy
-        ? await User.findById(group.createdBy, { firstName: 1, lastName: 1, email: 1 }).lean()
-        : null;
-
-      res.json({
-        ...serializeUserGroup(group),
-        fields: group.fields.map((field) => ({ key: field.key, label: field.label })),
-        memberCount: members.length,
-        createdBy: creator?.email ? { name: `${creator.firstName} ${creator.lastName}`.trim(), email: creator.email } : null,
-        members: members.map((user) => ({
-          id: user._id.toString(),
-          email: user.email,
-          firstName: user.firstName,
-          lastName: user.lastName,
-          isAdmin: user.isAdmin,
-          createdAt: user.createdAt,
-          values: groupFieldValues(group, user._id.toString()),
+      const actor = await actorFromRequest(req);
+      const group = await getGroup(actor, { groupId: id });
+      sendServiceResult(res, 200, {
+        id: group.id,
+        name: group.name,
+        description: group.description,
+        memberCount: group.memberCount,
+        createdAt: group.createdAt,
+        updatedAt: group.updatedAt,
+        fields: group.fields,
+        createdBy: group.createdBy,
+        members: group.members.map((member) => ({
+          id: member.id,
+          email: member.email,
+          firstName: member.firstName,
+          lastName: member.lastName,
+          isAdmin: member.isAdmin,
+          createdAt: member.createdAt,
+          values: group.memberValues[member.id],
         })),
       });
     } catch (err) {
-      console.error('[admin/user-groups/:id]', err);
-      res.status(500).json({ error: 'Failed to fetch the group.' });
+      handleServiceError(res, err, 'admin/user-groups/:id', 'Failed to fetch the group.');
     }
   },
 );
@@ -2593,38 +2478,12 @@ router.patch(
   requirePermission(Permission.ManageUsers),
   async (req: Request, res: Response) => {
     const { id } = req.params as { id: string };
-    if (!Types.ObjectId.isValid(id)) {
-      res.status(400).json({ error: 'Invalid group id.' });
-      return;
-    }
-
-    const parsed = parseGroupFields(req.body ?? {}, false);
-    if ('error' in parsed) {
-      res.status(400).json({ error: parsed.error });
-      return;
-    }
-
     try {
-      const update: Record<string, unknown> = {};
-      if (parsed.fields.name !== undefined) update.name = parsed.fields.name;
-      if (parsed.fields.description !== undefined) {
-        if (parsed.fields.description) update.description = parsed.fields.description;
-        else update.$unset = { description: 1 };
-      }
-
-      const group = await UserGroup.findByIdAndUpdate(id, update, { returnDocument: 'after', runValidators: true });
-      if (!group) {
-        res.status(404).json({ error: 'Group not found.' });
-        return;
-      }
-      res.json(serializeUserGroup(group));
+      const actor = await actorFromRequest(req);
+      const body = (req.body ?? {}) as { name?: unknown; description?: unknown };
+      sendServiceResult(res, 200, await updateGroup(actor, { groupId: id, name: body.name, description: body.description }));
     } catch (err) {
-      if (isDuplicateKey(err)) {
-        res.status(409).json({ error: 'A group with that name already exists.' });
-        return;
-      }
-      console.error('[admin/user-groups/:id update]', err);
-      res.status(500).json({ error: 'Failed to update the group.' });
+      handleServiceError(res, err, 'admin/user-groups/:id update', 'Failed to update the group.');
     }
   },
 );
@@ -2635,21 +2494,11 @@ router.delete(
   requirePermission(Permission.ManageUsers),
   async (req: Request, res: Response) => {
     const { id } = req.params as { id: string };
-    if (!Types.ObjectId.isValid(id)) {
-      res.status(400).json({ error: 'Invalid group id.' });
-      return;
-    }
-
     try {
-      const deleted = await UserGroup.findByIdAndDelete(id);
-      if (!deleted) {
-        res.status(404).json({ error: 'Group not found.' });
-        return;
-      }
-      res.json({ id, deleted: true });
+      const actor = await actorFromRequest(req);
+      sendServiceResult(res, 200, await deleteGroup(actor, { groupId: id }));
     } catch (err) {
-      console.error('[admin/user-groups/:id delete]', err);
-      res.status(500).json({ error: 'Failed to delete the group.' });
+      handleServiceError(res, err, 'admin/user-groups/:id delete', 'Failed to delete the group.');
     }
   },
 );
@@ -2660,41 +2509,24 @@ router.post(
   requirePermission(Permission.ManageUsers),
   async (req: Request, res: Response) => {
     const { id } = req.params as { id: string };
-    if (!Types.ObjectId.isValid(id)) {
-      res.status(400).json({ error: 'Invalid group id.' });
-      return;
-    }
-
     try {
-      const found = await findUsersByIds((req.body as { userIds?: unknown }).userIds);
-      if ('error' in found) {
-        res.status(found.status).json({ error: found.error });
-        return;
-      }
-      if (!found.ids.length) {
-        res.status(400).json({ error: 'Choose at least one user to add.' });
-        return;
-      }
-
-      const before = await UserGroup.findById(id, { members: 1 }).lean();
-      if (!before) {
-        res.status(404).json({ error: 'Group not found.' });
-        return;
-      }
-
-      const group = await UserGroup.findByIdAndUpdate(
-        id,
-        { $addToSet: { members: { $each: found.ids } } },
-        { returnDocument: 'after' },
-      );
-
-      res.json({
-        ...serializeUserGroup(group!),
-        added: (group!.members.length) - (before.members?.length ?? 0),
+      const actor = await actorFromRequest(req);
+      const result = await addMembers(actor, {
+        groupId: id,
+        userIds: (req.body as { userIds?: unknown } | undefined)?.userIds,
+        failOnMissing: true,
+      });
+      sendServiceResult(res, 200, {
+        id: result.id,
+        name: result.name,
+        description: result.description,
+        memberCount: result.memberCount,
+        createdAt: result.createdAt,
+        updatedAt: result.updatedAt,
+        added: result.added,
       });
     } catch (err) {
-      console.error('[admin/user-groups/:id/members add]', err);
-      res.status(500).json({ error: 'Failed to add members.' });
+      handleServiceError(res, err, 'admin/user-groups/:id/members add', 'Failed to add members.');
     }
   },
 );
@@ -2705,25 +2537,11 @@ router.delete(
   requirePermission(Permission.ManageUsers),
   async (req: Request, res: Response) => {
     const { id, userId } = req.params as { id: string; userId: string };
-    if (!Types.ObjectId.isValid(id) || !Types.ObjectId.isValid(userId)) {
-      res.status(400).json({ error: 'Invalid id.' });
-      return;
-    }
-
     try {
-      const group = await UserGroup.findByIdAndUpdate(
-        id,
-        { $pull: { members: new Types.ObjectId(userId) }, $unset: { [`memberValues.${userId}`]: 1 } },
-        { returnDocument: 'after' },
-      );
-      if (!group) {
-        res.status(404).json({ error: 'Group not found.' });
-        return;
-      }
-      res.json(serializeUserGroup(group));
+      const actor = await actorFromRequest(req);
+      sendServiceResult(res, 200, await removeMember(actor, { groupId: id, userId }));
     } catch (err) {
-      console.error('[admin/user-groups/:id/members remove]', err);
-      res.status(500).json({ error: 'Failed to remove the member.' });
+      handleServiceError(res, err, 'admin/user-groups/:id/members remove', 'Failed to remove the member.');
     }
   },
 );
@@ -2734,89 +2552,12 @@ router.put(
   requirePermission(Permission.ManageUsers, Permission.EmailUsers),
   async (req: Request, res: Response) => {
     const { id } = req.params as { id: string };
-    if (!Types.ObjectId.isValid(id)) {
-      res.status(400).json({ error: 'Invalid group id.' });
-      return;
-    }
-
     const { fields, values } = (req.body ?? {}) as { fields?: unknown; values?: unknown };
-    if (!Array.isArray(fields)) {
-      res.status(400).json({ error: 'Fields must be a list.' });
-      return;
-    }
-    if (fields.length > MAX_GROUP_FIELDS) {
-      res.status(400).json({ error: `A group can have at most ${MAX_GROUP_FIELDS} fields.` });
-      return;
-    }
-    if (values !== undefined && (typeof values !== 'object' || values === null || Array.isArray(values))) {
-      res.status(400).json({ error: 'Invalid field values.' });
-      return;
-    }
-
-    const cleanFields: Array<{ key: string; label: string }> = [];
-    const seenKeys = new Set<string>();
-    const seenLabels = new Set<string>();
-    for (const entry of fields as Array<{ key?: unknown; label?: unknown }>) {
-      const label = typeof entry?.label === 'string' ? entry.label.trim() : '';
-      if (!label) {
-        res.status(400).json({ error: 'Every field needs a name.' });
-        return;
-      }
-      if (label.length > 60) {
-        res.status(400).json({ error: `"${label.slice(0, 20)}…" is too long. Keep field names under 60 characters.` });
-        return;
-      }
-      const key = typeof entry.key === 'string' && entry.key.trim() ? entry.key.trim() : fieldKeyFromLabel(label);
-      if (!/^[A-Za-z][A-Za-z0-9]*$/.test(key) || key.length > 40) {
-        res.status(400).json({ error: `"${label}" needs at least one letter or number in its name.` });
-        return;
-      }
-      if (RESERVED_FIELD_KEYS.has(key.toLowerCase())) {
-        res.status(400).json({ error: `"${label}" is already available as {{${key}}}, so it cannot be a field. Pick another name.` });
-        return;
-      }
-      if (seenKeys.has(key.toLowerCase()) || seenLabels.has(label.toLowerCase())) {
-        res.status(400).json({ error: `There are two fields called "${label}". Give each field a different name.` });
-        return;
-      }
-      seenKeys.add(key.toLowerCase());
-      seenLabels.add(label.toLowerCase());
-      cleanFields.push({ key, label });
-    }
-
     try {
-      const group = await UserGroup.findById(id, { members: 1 }).lean();
-      if (!group) {
-        res.status(404).json({ error: 'Group not found.' });
-        return;
-      }
-
-      const memberIds = new Set((group.members ?? []).map(String));
-      const cleanValues: Record<string, Record<string, string>> = {};
-      for (const [memberId, raw] of Object.entries((values ?? {}) as Record<string, unknown>)) {
-        if (!memberIds.has(memberId) || typeof raw !== 'object' || raw === null) continue;
-        const own: Record<string, string> = {};
-        for (const field of cleanFields) {
-          const value = (raw as Record<string, unknown>)[field.key];
-          if (typeof value !== 'string' || !value.trim()) continue;
-          if (value.length > MAX_FIELD_VALUE_LENGTH) {
-            res.status(400).json({ error: `A value for "${field.label}" is too long. Keep each value under ${MAX_FIELD_VALUE_LENGTH} characters.` });
-            return;
-          }
-          own[field.key] = value.trim();
-        }
-        if (Object.keys(own).length) cleanValues[memberId] = own;
-      }
-
-      await UserGroup.updateOne({ _id: id }, { $set: { fields: cleanFields, memberValues: cleanValues } });
-      const saved = await UserGroup.findById(id);
-      res.json({
-        fields: saved!.fields.map((field) => ({ key: field.key, label: field.label })),
-        values: Object.fromEntries([...memberIds].map((memberId) => [memberId, groupFieldValues(saved!, memberId)])),
-      });
+      const actor = await actorFromRequest(req);
+      sendServiceResult(res, 200, await setFields(actor, { groupId: id, fields: fields as never, values }));
     } catch (err) {
-      console.error('[admin/user-groups/:id/fields]', err);
-      res.status(500).json({ error: 'Failed to save the details.' });
+      handleServiceError(res, err, 'admin/user-groups/:id/fields', 'Failed to save the details.');
     }
   },
 );
@@ -3660,11 +3401,7 @@ router.get('/onboardings', requireAdminAuth, requirePermission(Permission.ViewOn
       .lean();
 
     const now = Date.now();
-    const computeStatus = (auth: (typeof auths)[number]): OnboardingStatus => {
-      if (auth.completed) return 'completed';
-      const isExpired = auth.expired || (!!auth.expirationDate && new Date(auth.expirationDate).getTime() < now);
-      return isExpired ? 'expired' : 'pending';
-    };
+    const computeStatus = (auth: (typeof auths)[number]): OnboardingStatus => onboardingStatus(auth, now);
 
     const searchTerm = search?.trim().toLowerCase();
 

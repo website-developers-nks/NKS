@@ -76,9 +76,10 @@ test('hasAnyPermission', () => {
 
 test('actorFromRequest reuses req.adminPermissions and rejects missing admin', async () => {
   const all = Object.values(Permission);
-  const got = await actorFromRequest({ admin, adminPermissions: [all[0]] } as never);
+  const got = await actorFromRequest({ admin, adminPermissions: [all[0]], headers: { 'user-agent': 'ua' }, ip: '9.9.9.9' } as never);
   assert.equal(got.admin, admin);
   assert.deepEqual(got.permissions, [all[0]]);
+  assert.deepEqual(got.context, { ip: '9.9.9.9', userAgent: 'ua' });
   await assert.rejects(
     () => actorFromRequest({} as never),
     (err: unknown) => err instanceof ServiceError && err.status === 401 && err.reason === 'no_cookie' && err.message === 'Unauthorized.',
