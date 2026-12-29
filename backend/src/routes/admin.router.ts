@@ -1,8 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { randomUUID, randomInt } from 'crypto';
+import { randomUUID } from 'crypto';
 import { Types } from 'mongoose';
-import rateLimit from 'express-rate-limit';
-import { MongoRateLimitStore } from '../lib/mongo-rate-limit-store';
 import multer from 'multer';
 import { GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -16,7 +14,6 @@ import {
 } from '../db/models/onboarding-auth.model';
 import { OnboardingData } from '../db/models/onboarding-data.model';
 import { Doc } from '../db/models/doc.model';
-import { AdminLoginOtp } from '../db/models/admin-login-otp.model';
 import { Permission, PermissionGroup, IPermissionGroup } from '../db/models/permission-group.model';
 import { MessageTemplate } from '../db/models/message-template.model';
 import { ScheduledEmail, ScheduledEmailStatus } from '../db/models/scheduled-email.model';
@@ -26,9 +23,8 @@ import { DriveConfig, IDriveConfig } from '../db/models/drive-config.model';
 import { requireAdminAuth, requirePermission } from '../middleware/admin-auth.middleware';
 import { ADMIN_COOKIE, ADMIN_COOKIE_OPTIONS, isAdminSessionExpired, endAdminSession, clearAdminCookie } from '../lib/admin-session';
 import { emailEngine, getSenderByCompany } from '../email';
-import { OtpEmail } from '../email/emails/otp.email';
 import { AdminCredentialsEmail } from '../email/emails/admin-credentials.email';
-import { generatePassword, hashPassword, verifyPassword, MIN_PASSWORD_LENGTH } from '../lib/password';
+import { generatePassword, hashPassword, MIN_PASSWORD_LENGTH } from '../lib/password';
 import { r2, R2_BUCKET } from '../lib/r2';
 import { buildOnboardingExportHtml } from '../services/onboarding-export.service';
 import { appendOnboardingToSheet } from '../services/onboarding-sheet.service';
@@ -101,6 +97,7 @@ import {
   markAllNotificationsRead,
   markNotificationsRead,
 } from '../services/admin/notifications.service';
+import { checkAdminPassword, loginLimiter, passwordMatches, sendLoginOtp, verifyLoginOtp } from '../services/admin/login.service';
 
 const router = Router();
 
@@ -133,22 +130,6 @@ const ONBOARDING_DOC_FIELDS = [
 ];
 
 const ONBOARDING_STATUS_ORDER: Record<OnboardingStatus, number> = { pending: 0, expired: 1, completed: 2 };
-
-const loginLimiter = rateLimit({
-  store: new MongoRateLimitStore('admin-login'),
-  passOnStoreError: true,
-  windowMs: 15 * 60 * 1000,
-  max: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Too many login attempts. Try again later.' },
-});
-
-async function checkAdminPassword(user: IUser, password: string): Promise<boolean> {
-  if (user.passwordHash) return verifyPassword(password, user.passwordHash);
-
-  return false;
-}
 
 async function extraFieldsForAdmin(auth: IOnboardingAuth, data: { extraFields?: unknown }) {
   const defs = (auth.extraFields ?? []) as ExtraFieldDef[];
@@ -2091,9 +2072,6 @@ router.delete(
   },
 );
 
-const ADMIN_LOGIN_OTP_TTL_SECONDS = 5 * 60;
-const ADMIN_LOGIN_OTP_MAX_ATTEMPTS = 5;
-
 router.get(
   '/audit-logs/meta',
   requireAdminAuth,
@@ -2141,49 +2119,13 @@ router.post('/login', loginLimiter, async (req: Request, res: Response) => {
   }
 
   try {
-    const user = await User.findOne({ email: username.toLowerCase().trim(), isAdmin: true });
-
-    const passwordMatch = user ? await checkAdminPassword(user, password) : false;
-
-    if (!user || !passwordMatch) {
-      const ctx = requestContext(req);
-      await recordAudit({
-        action: AuditAction.LoginFailed,
-        outcome: 'failure',
-        actor: { email: username.toLowerCase().trim(), label: username.toLowerCase().trim() },
-        ...ctx,
-      });
-      res.status(401).json({ error: 'Invalid credentials.' });
-      return;
-    }
-
+    const user = await checkAdminPassword(username, password, requestContext(req));
     const userId = (user._id as object).toString();
-    {
-      const ctx = requestContext(req);
-      await recordAudit({
-        action: AuditAction.LoginPasswordOk,
-        actor: { userId: user._id as Types.ObjectId, email: user.email, label: user.email },
-        ...ctx,
-      });
-    }
-    const otp = randomInt(100000, 999999).toString();
-    const expiresAt = new Date(Date.now() + ADMIN_LOGIN_OTP_TTL_SECONDS * 1000);
-
-    await AdminLoginOtp.deleteMany({ userId: user._id });
-    await AdminLoginOtp.create({ userId: user._id, otp, expiresAt });
-    await emailEngine.send(
-      new OtpEmail(
-        { address: user.email },
-        { otp, expiresInMinutes: Math.floor(ADMIN_LOGIN_OTP_TTL_SECONDS / 60), purpose: 'login' },
-        { from: getSenderByCompany(Company.NKSR) },
-      ),
-      { user: user._id as Types.ObjectId },
-    );
+    await sendLoginOtp(user);
 
     res.json({ auth: false, otpRequired: true, userId });
   } catch (err) {
-    console.error('[admin/login]', err);
-    res.status(500).json({ error: 'Login failed.' });
+    handleServiceError(res, err, 'admin/login', 'Login failed.');
   }
 });
 
@@ -2201,46 +2143,10 @@ router.post('/verify-login-otp', loginLimiter, async (req: Request, res: Respons
   }
 
   try {
-    const user = await User.findOne({ _id: userId, isAdmin: true });
-    if (!user) {
-      res.status(401).json({ error: 'Invalid credentials.' });
-      return;
-    }
-
-    const record = await AdminLoginOtp.findOne({ userId: user._id }).sort({ createdAt: -1 });
-    if (!record || record.expiresAt.getTime() < Date.now()) {
-      res.status(400).json({ error: 'This code has expired. Please log in again.' });
-      return;
-    }
-
-    if (record.attempts >= ADMIN_LOGIN_OTP_MAX_ATTEMPTS) {
-      await AdminLoginOtp.deleteMany({ userId: user._id });
-      res.status(429).json({ error: 'Too many incorrect attempts. Please log in again.' });
-      return;
-    }
-
-    if (record.otp !== otp.trim()) {
-      await AdminLoginOtp.updateOne({ _id: record._id }, { $inc: { attempts: 1 } });
-      await recordAudit({
-        action: AuditAction.LoginOtpFailed,
-        outcome: 'failure',
-        actor: { userId: user._id as Types.ObjectId, email: user.email, label: user.email },
-        ...requestContext(req),
-      });
-      res.status(401).json({ error: 'Invalid code.' });
-      return;
-    }
-
-    await AdminLoginOtp.deleteMany({ userId: user._id });
+    const user = await verifyLoginOtp(userId, otp, requestContext(req));
 
     const authKey = randomUUID();
     await User.updateOne({ _id: user._id }, { authKey, lastLoginAt: new Date() });
-
-    await recordAudit({
-      action: AuditAction.LoginSuccess,
-      actor: { userId: user._id as Types.ObjectId, email: user.email, label: `${user.firstName ?? ''} ${user.lastName ?? ''}`.trim() || user.email },
-      ...requestContext(req),
-    });
 
     res.cookie(ADMIN_COOKIE, authKey, ADMIN_COOKIE_OPTIONS);
     res.json({
@@ -2248,8 +2154,7 @@ router.post('/verify-login-otp', loginLimiter, async (req: Request, res: Respons
       user: await serializeAdminSession(user),
     });
   } catch (err) {
-    console.error('[admin/verify-login-otp]', err);
-    res.status(500).json({ error: 'OTP verification failed.' });
+    handleServiceError(res, err, 'admin/verify-login-otp', 'OTP verification failed.');
   }
 });
 
@@ -2274,7 +2179,7 @@ router.post('/change-password', requireAdminAuth, async (req: Request, res: Resp
   try {
     const admin = req.admin!;
 
-    if (!(await checkAdminPassword(admin, currentPassword))) {
+    if (!(await passwordMatches(admin, currentPassword))) {
       res.status(401).json({ error: 'Your current password is incorrect.' });
       return;
     }

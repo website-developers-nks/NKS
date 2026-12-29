@@ -3072,3 +3072,103 @@ a.form-submit {
   text-transform: none;
   color: var(--text-secondary);
 }
+
+.mcpa-center {
+  align-self: center;
+}
+
+.mcpa-details {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 16px;
+  margin: 0 0 28px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 14px;
+}
+
+.mcpa-details dt {
+  color: var(--text-secondary);
+}
+
+.mcpa-details dd {
+  margin: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.mcpa-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mcpa-choices .btn-secondary {
+  width: 100%;
+  margin-top: 8px;
+}
+
+.mcpa-choice-desc {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.mcpa-choice-desc[hidden],
+.mcpa-choices .form-submit[hidden] {
+  display: none;
+}
+
+.mcpa-never {
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
+.mcpa-never-title {
+  margin: 0 0 8px;
+  font-family: 'Inter', 'Inter Fallback', sans-serif;
+  letter-spacing: normal;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mcpa-never ul {
+  margin: 0;
+  padding-left: 20px;
+  list-style: disc;
+}
+
+#mcpa-consent-status,
+#mcpa-no-permission-status {
+  margin-top: 16px;
+  text-align: left;
+}
+
+#mcpa-consent-panel button:focus-visible,
+#mcpa-no-permission-panel button:focus-visible,
+#mcpa-login-panel button:focus-visible,
+#mcpa-otp-panel button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+#main-content h1[tabindex="-1"]:focus {
+  outline: none;
+}
+
+@media (max-width: 640px) {
+  .mcpa-details {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+
+  .mcpa-details dd {
+    margin-bottom: 8px;
+  }
+}
