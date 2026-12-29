@@ -26,6 +26,10 @@ const CATEGORY_BY_ACTION: Record<AuditAction, AuditCategory> = {
   [AuditAction.OnboardingExpired]: AuditCategory.Onboarding,
   [AuditAction.OnboardingReminded]: AuditCategory.Onboarding,
   [AuditAction.OnboardingExported]: AuditCategory.Onboarding,
+  [AuditAction.OnboardingDraftCreated]: AuditCategory.Onboarding,
+  [AuditAction.OnboardingDraftUpdated]: AuditCategory.Onboarding,
+  [AuditAction.OnboardingDraftDeleted]: AuditCategory.Onboarding,
+  [AuditAction.OnboardingDraftSent]: AuditCategory.Onboarding,
   [AuditAction.DocumentDownloaded]: AuditCategory.Document,
   [AuditAction.ConfigSheetChanged]: AuditCategory.Config,
   [AuditAction.ConfigDriveChanged]: AuditCategory.Config,
@@ -34,6 +38,8 @@ const CATEGORY_BY_ACTION: Record<AuditAction, AuditCategory> = {
   [AuditAction.AiRevoked]: AuditCategory.Ai,
   [AuditAction.AiTokenReuseDetected]: AuditCategory.Ai,
   [AuditAction.AiToolCalled]: AuditCategory.Ai,
+  [AuditAction.AiUploadLinkCreated]: AuditCategory.Ai,
+  [AuditAction.AiFileUploaded]: AuditCategory.Ai,
 };
 
 export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
@@ -53,6 +59,10 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   [AuditAction.OnboardingExpired]: 'Expired onboarding',
   [AuditAction.OnboardingReminded]: 'Sent onboarding reminder',
   [AuditAction.OnboardingExported]: 'Exported onboarding data',
+  [AuditAction.OnboardingDraftCreated]: 'Saved onboarding draft',
+  [AuditAction.OnboardingDraftUpdated]: 'Updated onboarding draft',
+  [AuditAction.OnboardingDraftDeleted]: 'Deleted onboarding draft',
+  [AuditAction.OnboardingDraftSent]: 'Sent onboarding draft',
   [AuditAction.DocumentDownloaded]: 'Downloaded document',
   [AuditAction.ConfigSheetChanged]: 'Changed Google Sheet config',
   [AuditAction.ConfigDriveChanged]: 'Changed Google Drive config',
@@ -61,6 +71,8 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   [AuditAction.AiRevoked]: 'AI app disconnected',
   [AuditAction.AiTokenReuseDetected]: 'AI token reuse detected',
   [AuditAction.AiToolCalled]: 'AI tool used',
+  [AuditAction.AiUploadLinkCreated]: 'AI upload link created',
+  [AuditAction.AiFileUploaded]: 'File uploaded through AI link',
 };
 
 export const AUDIT_CATEGORY_LABELS: Record<AuditCategory, string> = {

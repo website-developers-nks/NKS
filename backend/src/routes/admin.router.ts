@@ -94,6 +94,16 @@ import {
   sendOnboardingReminder,
 } from '../services/admin/onboarding.service';
 import {
+  DraftInput,
+  createDraft,
+  deleteDraft,
+  getDraft,
+  listDrafts,
+  sendDraft,
+  sendDrafts,
+  updateDraft,
+} from '../services/admin/onboarding-drafts.service';
+import {
   listNotifications,
   markAllNotificationsRead,
   markNotificationsRead,
@@ -337,6 +347,72 @@ router.post('/register-onboarding', requireAdminAuth, requirePermission(Permissi
     });
   } catch (err) {
     handleServiceError(res, err, 'admin/register-onboarding', 'Failed to register onboarding.');
+  }
+});
+
+const manageOnboardings = [requireAdminAuth, requirePermission(Permission.ManageOnboardings)];
+
+router.get('/onboarding-drafts', ...manageOnboardings, async (req: Request, res: Response) => {
+  try {
+    const actor = await actorFromRequest(req);
+    const query = req.query as { status?: string; cursor?: string; limit?: string };
+    sendServiceResult(res, 200, await listDrafts(actor, { status: query.status, cursor: query.cursor, limit: query.limit }));
+  } catch (err) {
+    handleServiceError(res, err, 'admin/onboarding-drafts', 'Failed to load drafts.');
+  }
+});
+
+router.post('/onboarding-drafts/send', ...manageOnboardings, async (req: Request, res: Response) => {
+  try {
+    const actor = await actorFromRequest(req);
+    sendServiceResult(res, 200, await sendDrafts(actor, (req.body as { ids?: unknown }).ids));
+  } catch (err) {
+    handleServiceError(res, err, 'admin/onboarding-drafts/send', 'Failed to send drafts.');
+  }
+});
+
+router.get('/onboarding-drafts/:id', ...manageOnboardings, async (req: Request, res: Response) => {
+  try {
+    const actor = await actorFromRequest(req);
+    sendServiceResult(res, 200, await getDraft(actor, String(req.params.id)));
+  } catch (err) {
+    handleServiceError(res, err, 'admin/onboarding-drafts/:id', 'Failed to load the draft.');
+  }
+});
+
+router.post('/onboarding-drafts', ...manageOnboardings, async (req: Request, res: Response) => {
+  try {
+    const actor = await actorFromRequest(req);
+    sendServiceResult(res, 201, await createDraft(actor, (req.body ?? {}) as DraftInput));
+  } catch (err) {
+    handleServiceError(res, err, 'admin/onboarding-drafts', 'Failed to save the draft.');
+  }
+});
+
+router.put('/onboarding-drafts/:id', ...manageOnboardings, async (req: Request, res: Response) => {
+  try {
+    const actor = await actorFromRequest(req);
+    sendServiceResult(res, 200, await updateDraft(actor, String(req.params.id), (req.body ?? {}) as DraftInput, 'replace'));
+  } catch (err) {
+    handleServiceError(res, err, 'admin/onboarding-drafts/:id', 'Failed to save the draft.');
+  }
+});
+
+router.delete('/onboarding-drafts/:id', ...manageOnboardings, async (req: Request, res: Response) => {
+  try {
+    const actor = await actorFromRequest(req);
+    sendServiceResult(res, 200, await deleteDraft(actor, String(req.params.id)));
+  } catch (err) {
+    handleServiceError(res, err, 'admin/onboarding-drafts/:id', 'Failed to delete the draft.');
+  }
+});
+
+router.post('/onboarding-drafts/:id/send', ...manageOnboardings, async (req: Request, res: Response) => {
+  try {
+    const actor = await actorFromRequest(req);
+    sendServiceResult(res, 200, await sendDraft(actor, String(req.params.id)));
+  } catch (err) {
+    handleServiceError(res, err, 'admin/onboarding-drafts/:id/send', 'Failed to send the draft.');
   }
 });
 

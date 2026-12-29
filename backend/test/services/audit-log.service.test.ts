@@ -28,3 +28,21 @@ test('recordAudit keeps actor via=ai even when input meta tries to override it',
   assert.equal(entry.actorLabel, 'Ada Lovelace (via Claude)');
   assert.deepEqual(entry.meta, { via: 'ai', tool: 'whoami' });
 });
+
+test('draft and upload actions are recorded with their category and a label', async () => {
+  const { AUDIT_ACTION_LABELS } = await import('../../src/services/audit-log.service');
+  const expected: Array<[AuditAction, string]> = [
+    [AuditAction.OnboardingDraftCreated, 'onboarding'],
+    [AuditAction.OnboardingDraftUpdated, 'onboarding'],
+    [AuditAction.OnboardingDraftDeleted, 'onboarding'],
+    [AuditAction.OnboardingDraftSent, 'onboarding'],
+    [AuditAction.AiUploadLinkCreated, 'ai'],
+    [AuditAction.AiFileUploaded, 'ai'],
+  ];
+  for (const [action, category] of expected) {
+    await recordAudit({ action, actor: adminActor(admin) });
+    const entry = await AuditLog.findOne({ action }).lean();
+    assert.equal(entry?.category, category, action);
+    assert.ok(AUDIT_ACTION_LABELS[action], action);
+  }
+});

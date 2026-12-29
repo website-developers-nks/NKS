@@ -23,7 +23,7 @@ import { OnboardingInviteEmail } from '../../email/emails/onboarding-invite.emai
 import { buildCc, defaultOnboardingCc } from '../../lib/email-recipients';
 import { EMAIL_SANITIZE_OPTIONS, renderEmailMarkdown } from '../../lib/email-markdown';
 import { normalizeExtraFields, ExtraFieldDef } from '../../lib/extra-fields';
-import { MAX_ADMIN_ATTACHMENTS_PER_EMAIL, resolveAdminAttachments } from '../admin-attachment.service';
+import { MAX_ADMIN_ATTACHMENTS_PER_EMAIL, loadAttachmentFiles, resolveAdminAttachments } from '../admin-attachment.service';
 import { adminActor, recordAudit } from '../audit-log.service';
 import { recordNotification } from '../notification.service';
 import { notifyOnboardingRegistered } from '../slack-notify.service';
@@ -175,6 +175,8 @@ export type OnboardingListItem = OnboardingBrief & {
   person: { id: string; name: string; email: string } | null;
   filledFields: number;
   lastActivityAt?: Date;
+  reminderCount: number;
+  lastReminderAt?: Date;
 };
 
 export interface ListOnboardingsResult {
@@ -273,7 +275,9 @@ export async function listOnboardings(actor: AdminActor, input: ListOnboardingsI
       expiresAt: auth.expirationDate ?? null,
       person: personOf(auth.user as IUser | undefined),
       filledFields: parts.filled.length,
+      reminderCount: auth.reminderCount ?? 0,
     };
+    if (auth.lastReminderAt) item.lastReminderAt = auth.lastReminderAt;
     const submittedAt = data?.submittedAt as Date | undefined;
     if (submittedAt) item.submittedAt = submittedAt;
     if (auth.lastActivityAt) item.lastActivityAt = auth.lastActivityAt;
@@ -299,6 +303,7 @@ export interface OnboardingProgress {
   lastActivityAt?: Date;
   expiresAt: Date | null;
   remindersSent: number;
+  lastReminderAt?: Date;
 }
 
 export async function getOnboardingProgress(
@@ -335,6 +340,7 @@ export async function getOnboardingProgress(
     remindersSent: auth.reminderCount ?? 0,
   };
   if (auth.lastActivityAt) progress.lastActivityAt = auth.lastActivityAt;
+  if (auth.lastReminderAt) progress.lastReminderAt = auth.lastReminderAt;
   return progress;
 }
 
@@ -558,6 +564,7 @@ export function prepareOnboardingInviteWithAttachments(
 
 export interface SendHooks {
   beforeIrreversible?: () => Promise<void>;
+  attachmentsPreverified?: boolean;
 }
 
 function viaContext(meta: SendMeta): { via?: 'ai'; mcpClientName?: string } {
@@ -603,7 +610,9 @@ export async function createInvitedOnboarding(
   let attachments;
   if (attachmentIds?.length) {
     try {
-      attachments = await resolveAdminAttachments(attachmentIds, actor.admin._id as Types.ObjectId);
+      attachments = hooks.attachmentsPreverified
+        ? await loadAttachmentFiles(attachmentIds)
+        : await resolveAdminAttachments(attachmentIds, actor.admin._id as Types.ObjectId);
     } catch (err) {
       console.error('[admin/register-onboarding] attachment resolution failed', err);
       throw new ServiceError(400, 'One or more attachments could not be found. Please re-attach and try again.');

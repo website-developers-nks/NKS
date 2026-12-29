@@ -30,6 +30,10 @@ export enum AuditAction {
   OnboardingExpired = 'onboarding.expired',
   OnboardingReminded = 'onboarding.reminded',
   OnboardingExported = 'onboarding.exported',
+  OnboardingDraftCreated = 'onboarding.draft_created',
+  OnboardingDraftUpdated = 'onboarding.draft_updated',
+  OnboardingDraftDeleted = 'onboarding.draft_deleted',
+  OnboardingDraftSent = 'onboarding.draft_sent',
 
   DocumentDownloaded = 'document.downloaded',
 
@@ -41,6 +45,8 @@ export enum AuditAction {
   AiRevoked = 'ai.revoked',
   AiTokenReuseDetected = 'ai.token_reuse_detected',
   AiToolCalled = 'ai.tool_called',
+  AiUploadLinkCreated = 'ai.upload_link_created',
+  AiFileUploaded = 'ai.file_uploaded',
 }
 
 export type AuditOutcome = 'success' | 'failure';
