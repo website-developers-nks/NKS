@@ -202,6 +202,82 @@ test('another admin\'s app: 403 without manage_permissions, listed and revocable
 
 });
 
+async function opsAdmin(): Promise<IUser> {
+  const existing = await User.findOne({ email: 'ops@x.com' });
+  if (existing) return existing;
+  const group = await PermissionGroup.create({
+    name: 'Ops',
+    permissions: [Permission.DeleteUsers, Permission.ManagePermissions],
+  });
+  return User.create({ email: 'ops@x.com', firstName: 'Ops', lastName: 'Lead', isAdmin: true, permissionGroup: group._id, authKey: 'key-ops', lastLoginAt: new Date() });
+}
+
+async function connectedAdmin(email: string) {
+  const group = await PermissionGroup.findOne({ name: 'AI users' });
+  const user = await User.create({ email, firstName: 'Gone', lastName: 'Soon', isAdmin: true, permissionGroup: group!._id });
+  const grant = await grantFor(user, 'Claude');
+  const tokens = await issueTokens(grant, ['admin.read', 'admin.write'], undefined, { config: getMcpConfig() });
+  return { user, grant, tokens };
+}
+
+async function assertDisconnected(grant: IMcpGrant, tokens: { access_token: string; refresh_token?: string }) {
+  assert.ok((await McpGrant.findById(grant._id).lean())?.revokedAt);
+  const live = await McpToken.countDocuments({ grant: grant._id, revokedAt: { $exists: false } });
+  assert.equal(live, 0);
+  const pinged = await ping(tokens.access_token);
+  assert.equal(pinged.status, 401);
+  await pinged.arrayBuffer();
+  const refreshed = await refresh(tokens.refresh_token!);
+  assert.equal(refreshed.status, 400);
+  assert.equal(((await refreshed.json()) as { error: string }).error, 'invalid_grant');
+}
+
+test('deleting an admin disconnects their AI apps and keeps the delete response unchanged', async () => {
+  const ops = await opsAdmin();
+  const { user, grant, tokens } = await connectedAdmin('gone@x.com');
+  await AuditLog.deleteMany({ action: AuditAction.AiRevoked });
+
+  const res = await api(`/users/${user._id}`, ops, { method: 'DELETE' });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { id: String(user._id), deleted: true, onboardings: 0, documents: 0, queuedEmails: 0 });
+
+  await assertDisconnected(grant, tokens);
+  const audit = await AuditLog.findOne({ action: AuditAction.AiRevoked, targetId: String(grant._id) }).lean();
+  assert.equal(audit?.actorEmail, 'ops@x.com');
+  const meta = audit?.meta as Record<string, unknown>;
+  assert.equal(meta.reason, 'admin_deleted');
+  assert.equal(meta.ownerEmail, 'gone@x.com');
+  assert.equal(meta.tokensRevoked, 2);
+});
+
+test('moving an admin to a group without use_ai_connector disconnects their AI apps', async () => {
+  const ops = await opsAdmin();
+  const { user, grant, tokens } = await connectedAdmin('moved@x.com');
+  const plain = await PermissionGroup.create({ name: 'Mailers', permissions: [Permission.EmailUsers] });
+  const aiGroup = await PermissionGroup.findOne({ name: 'AI users' });
+
+  const keep = await api(`/users/${user._id}/permission-group`, ops, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ permissionGroupId: String(aiGroup!._id) }),
+  });
+  assert.equal(keep.status, 200);
+  await keep.arrayBuffer();
+  assert.equal((await McpGrant.findById(grant._id).lean())?.revokedAt, undefined);
+
+  const res = await api(`/users/${user._id}/permission-group`, ops, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ permissionGroupId: String(plain._id) }),
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { id: String(user._id), permissionGroup: { id: String(plain._id), name: 'Mailers' } });
+
+  await assertDisconnected(grant, tokens);
+  const audit = await AuditLog.findOne({ action: AuditAction.AiRevoked, targetId: String(grant._id) }).lean();
+  assert.equal((audit?.meta as Record<string, unknown>).reason, 'permission_removed');
+});
+
 test('GET /audit-logs?viaAi=true only returns entries done via AI', async () => {
   await AuditLog.deleteMany({});
   await recordAudit({ action: AuditAction.UserCreated, actor: adminActor(ada), target: { label: 'dashboard' } });

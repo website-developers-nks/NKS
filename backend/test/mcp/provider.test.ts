@@ -397,9 +397,16 @@ test('verifyToken rejects a revoked grant', async () => {
 
 test('verifyToken rejects non-admins, missing admins, expired, wrong-resource and refresh tokens', async () => {
   const tokens = await issueTokens(grant, ['admin.read'], undefined, { now, config });
-  await User.updateOne({ _id: admin._id }, { isAdmin: false });
-  await assert.rejects(verifyToken(tokens.access_token, { now, config }), isError(InvalidTokenError));
-  await User.updateOne({ _id: admin._id }, { isAdmin: true, $unset: { permissionGroup: 1 } });
+  const demoted = await User.create({ email: 'demoted@x.com', firstName: 'Demoted', lastName: 'Admin', isAdmin: true, permissionGroup: groupId });
+  const demotedGrant = await McpGrant.create({ admin: demoted._id, clientId: client.client_id, clientName: 'Claude', scopes: ['admin.read'] });
+  const demotedTokens = await issueTokens(demotedGrant, ['admin.read'], undefined, { now, config });
+  await verifyToken(demotedTokens.access_token, { now, config });
+  await User.updateOne({ _id: demoted._id }, { isAdmin: false });
+  await assert.rejects(verifyToken(demotedTokens.access_token, { now, config }), isError(InvalidTokenError));
+  await User.updateOne({ _id: demoted._id }, { isAdmin: true });
+  await assert.rejects(verifyToken(demotedTokens.access_token, { now, config }), isError(InvalidTokenError));
+
+  await User.updateOne({ _id: admin._id }, { $unset: { permissionGroup: 1 } });
   await assert.rejects(verifyToken(tokens.access_token, { now, config }), isError(InvalidTokenError));
   await User.updateOne({ _id: admin._id }, { permissionGroup: groupId });
 

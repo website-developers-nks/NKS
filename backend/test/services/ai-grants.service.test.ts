@@ -1,5 +1,6 @@
 import test, { before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { Types } from 'mongoose';
 import { startTestDb } from '../helpers/db';
 import { User, IUser } from '../../src/db/models/user.model';
 import { Permission, PermissionGroup } from '../../src/db/models/permission-group.model';
@@ -155,6 +156,106 @@ test('old tokens stay dead when the same app is approved again after a revoke', 
   });
   const refresh = await McpToken.findOne({ hash: sha256(tokens.refresh_token!) }).lean();
   assert.ok(refresh?.revokedAt);
+});
+
+function refreshClient(clientId: string) {
+  return { client_id: clientId, redirect_uris: ['http://127.0.0.1/cb'] };
+}
+
+async function assertRefreshRefused(clientId: string, refreshToken: string) {
+  const provider = new McpOAuthProvider({ config });
+  await assert.rejects(() => provider.exchangeRefreshToken(refreshClient(clientId), refreshToken), (err: Error) => {
+    assert.equal(err.name, 'InvalidGrantError');
+    return true;
+  });
+}
+
+test('revokeAllGrantsForAdmin ends every grant and token of that admin and audits each grant', async () => {
+  const first = await grantFor(bob, 'c-one', 'Claude');
+  const second = await grantFor(bob, 'c-two', 'ChatGPT');
+  const kept = await grantFor(ada, 'c-ada');
+  const a = await issueTokens(first, ['admin.read'], undefined, { config });
+  const b = await issueTokens(second, ['admin.read'], undefined, { config });
+  const k = await issueTokens(kept, ['admin.read'], undefined, { config });
+
+  const count = await service.revokeAllGrantsForAdmin(bob._id as Types.ObjectId, { userId: root._id as Types.ObjectId, email: 'root@x.com', label: 'Root Owner' }, 'admin_deleted', { ip: '10.0.0.1' });
+  assert.equal(count, 2);
+
+  for (const grant of [first, second]) assert.ok((await McpGrant.findById(grant._id).lean())?.revokedAt);
+  assert.equal(await McpToken.countDocuments({ admin: bob._id, revokedAt: { $exists: false } }), 0);
+  await assert.rejects(() => verifyToken(a.access_token, { config }));
+  await assertRefreshRefused('c-one', a.refresh_token!);
+  await assertRefreshRefused('c-two', b.refresh_token!);
+  await verifyToken(k.access_token, { config });
+
+  const audits = await AuditLog.find({ action: AuditAction.AiRevoked }).lean();
+  assert.equal(audits.length, 2);
+  for (const audit of audits) {
+    const meta = audit.meta as Record<string, unknown>;
+    assert.equal(meta.reason, 'admin_deleted');
+    assert.equal(meta.ownerEmail, 'bob@x.com');
+    assert.equal(audit.actorEmail, 'root@x.com');
+    assert.equal(audit.ip, '10.0.0.1');
+  }
+  assert.equal(String((await McpGrant.findById(first._id).lean())?.revokedBy), String(root._id));
+
+  assert.equal(await service.revokeAllGrantsForAdmin(String(bob._id), { label: 'x' }, 'admin_deleted'), 0);
+  assert.equal(await AuditLog.countDocuments({ action: AuditAction.AiRevoked }), 2);
+});
+
+test('demoting an admin with save() disconnects their AI apps and re-promoting does not bring them back', async () => {
+  const grant = await grantFor(bob, 'c-bob');
+  const tokens = await issueTokens(grant, ['admin.read', 'admin.write'], undefined, { config });
+  try {
+    const user = await User.findById(bob._id);
+    user!.isAdmin = false;
+    await user!.save();
+
+    assert.ok((await McpGrant.findById(grant._id).lean())?.revokedAt);
+    assert.equal(await McpToken.countDocuments({ grant: grant._id, revokedAt: { $exists: false } }), 0);
+    const audit = await AuditLog.findOne({ action: AuditAction.AiRevoked }).lean();
+    assert.equal(audit?.actorLabel, 'System (admin access removed)');
+    assert.equal((audit?.meta as Record<string, unknown>).reason, 'admin_removed');
+
+    user!.isAdmin = true;
+    await user!.save();
+    await assertRefreshRefused('c-bob', tokens.refresh_token!);
+    await assert.rejects(() => verifyToken(tokens.access_token, { config }));
+
+    user!.firstName = 'Bobby';
+    await user!.save();
+    assert.equal(await AuditLog.countDocuments({ action: AuditAction.AiRevoked }), 1);
+  } finally {
+    await User.updateOne({ _id: bob._id }, { $set: { isAdmin: true, firstName: 'Bob' } });
+  }
+});
+
+test('demoting admins with updateOne or findOneAndUpdate disconnects their AI apps', async () => {
+  const one = await grantFor(bob, 'c-bob');
+  const two = await grantFor(ada, 'c-ada');
+  const t1 = await issueTokens(one, ['admin.read'], undefined, { config });
+  const t2 = await issueTokens(two, ['admin.read'], undefined, { config });
+  try {
+    await User.updateOne({ _id: bob._id }, { $set: { isAdmin: false } });
+    await User.findOneAndUpdate({ _id: ada._id }, { isAdmin: false });
+
+    await assertRefreshRefused('c-bob', t1.refresh_token!);
+    await assertRefreshRefused('c-ada', t2.refresh_token!);
+    assert.equal(await AuditLog.countDocuments({ action: AuditAction.AiRevoked }), 2);
+
+    await User.updateMany({ _id: { $in: [bob._id, ada._id] } }, { $set: { isAdmin: true } });
+    await assertRefreshRefused('c-bob', t1.refresh_token!);
+    await assert.rejects(() => verifyToken(t2.access_token, { config }));
+  } finally {
+    await User.updateMany({ _id: { $in: [bob._id, ada._id] } }, { $set: { isAdmin: true } });
+  }
+});
+
+test('listAllGrants keeps a grant whose admin no longer exists with admin null', async () => {
+  const orphan = await McpGrant.create({ admin: new Types.ObjectId(), clientId: 'c-orphan', clientName: 'Orphan', scopes: ['admin.read'] });
+  const all = await service.listAllGrants(actor(root, [Permission.ManagePermissions]));
+  const row = all.find((item) => item.id === String(orphan._id));
+  assert.equal(row?.admin, null);
 });
 
 test('another admin\'s grant needs manage_permissions to revoke', async () => {

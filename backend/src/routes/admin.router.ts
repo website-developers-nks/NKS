@@ -43,6 +43,7 @@ import { sendSlackTest } from '../services/slack-notify.service';
 import { SlackConfig, ISlackConfig, SlackEvent, SLACK_EVENT_LABELS } from '../db/models/slack-config.model';
 import { AuditAction } from '../db/models/audit-log.model';
 import {
+  adminActor,
   auditFromRequest,
   recordAudit,
   requestContext,
@@ -98,7 +99,7 @@ import {
   markNotificationsRead,
 } from '../services/admin/notifications.service';
 import { checkAdminPassword, loginLimiter, passwordMatches, sendLoginOtp, verifyLoginOtp } from '../services/admin/login.service';
-import { listAllGrants, listMyGrants, revokeGrant } from '../services/admin/ai-grants.service';
+import { listAllGrants, listMyGrants, revokeAllGrantsForAdmin, revokeGrant } from '../services/admin/ai-grants.service';
 
 const router = Router();
 
@@ -1310,6 +1311,8 @@ router.delete(
         return;
       }
 
+      await revokeAllGrantsForAdmin(user._id as Types.ObjectId, adminActor(req.admin!), 'admin_deleted', requestContext(req));
+
       for (const doc of docs) {
         try {
           await r2.send(new DeleteObjectCommand({ Bucket: R2_BUCKET, Key: doc.path }));
@@ -1862,6 +1865,10 @@ router.patch(
 
       user.permissionGroup = group ? (group._id as Types.ObjectId) : undefined;
       await user.save();
+
+      if (!group || !group.permissions.includes(Permission.UseAiConnector)) {
+        await revokeAllGrantsForAdmin(user._id as Types.ObjectId, adminActor(req.admin!), 'permission_removed', requestContext(req));
+      }
 
       await auditFromRequest(req, AuditAction.UserPermissionGroupChanged, {
         target: { type: 'user', id: (user._id as object).toString(), label: user.email },
