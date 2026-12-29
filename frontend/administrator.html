@@ -19,10 +19,10 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap"></noscript>
 
-  <link rel="stylesheet" href="css/styles.css?v=1798555790">
-  <link rel="stylesheet" href="css/accessibility.css?v=1798555790">
+  <link rel="stylesheet" href="css/styles.css?v=1798559456">
+  <link rel="stylesheet" href="css/accessibility.css?v=1798559456">
 
-  <link rel="stylesheet" href="css/admin.css?v=1798555790">
+  <link rel="stylesheet" href="css/admin.css?v=1798559456">
 </head>
 <body>
   <div id="splash" role="status" aria-label="Loading">
@@ -323,13 +323,14 @@
       </button>
       <button type="button" class="admin-modal-close" aria-label="Close" data-modal-close>&#10005;</button>
       <h3>Onboardings</h3>
-      <p class="body-text">Search and filter registered onboarding links. Click a completed onboarding to view its submitted data.</p>
+      <p class="body-text">Search and filter onboarding links and saved drafts. Click a completed onboarding to view its submitted data, or a draft to open it.</p>
 
       <div class="onboardings-toolbar">
         <input type="text" id="vo-search" class="toolbar-search" placeholder="Search by name or email…">
         <div class="select-wrapper onboardings-filter">
           <select id="vo-status-filter">
             <option value="">All statuses</option>
+            <option value="draft">Draft</option>
             <option value="pending">Pending</option>
             <option value="completed">Completed</option>
             <option value="expired">Expired</option>
@@ -664,12 +665,12 @@
 
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
-  <script src="js/vendor/three.min.js?v=1798555790"></script>
-  <script src="js/row-menu.js?v=1798555790"></script>
-  <script src="js/bundle-b.js?v=1798555790"></script>
-  <script src="js/modal-expand.js?v=1798555790"></script>
-  <script src="js/modal-a11y.js?v=1798555790"></script>
-  <script src="js/admin.js?v=1798555790"></script>
+  <script src="js/vendor/three.min.js?v=1798559456"></script>
+  <script src="js/row-menu.js?v=1798559456"></script>
+  <script src="js/bundle-b.js?v=1798559456"></script>
+  <script src="js/modal-expand.js?v=1798559456"></script>
+  <script src="js/modal-a11y.js?v=1798559456"></script>
+  <script src="js/admin.js?v=1798559456"></script>
 
 </body>
 </html>

@@ -1484,6 +1484,19 @@ a.form-submit {
   color: #c62828;
 }
 
+.onboarding-badge.status-draft {
+  background: rgba(128, 128, 128, 0.16);
+  color: var(--text-secondary);
+}
+
+.onboarding-row-key.is-attention {
+  color: #ff8a80;
+}
+
+[data-theme="light"] .onboarding-row-key.is-attention {
+  color: #b71c1c;
+}
+
 .onboarding-data-body {
   max-height: 70vh;
   overflow-y: auto;

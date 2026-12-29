@@ -1485,18 +1485,20 @@
       syncInviteSubjectPlaceholder();
     }
 
-    function openDraftById(id) {
+    function openDraftById(id, onFail) {
       jsonRequest('GET', DRAFTS_URL + '/' + encodeURIComponent(id))
         .then(function (result) {
-          if (handleApiFailure(result)) return;
+          if (handleApiFailure(result)) { if (onFail) onFail(); return; }
           if (result.status !== 200 || !result.data || !result.data.id) {
             showToast(errorText(result, 'Could not open the draft.'), 'error');
             loadDrafts();
+            if (onFail) onFail();
             return;
           }
           if (result.data.status !== 'draft') {
             showToast('This draft was already sent.', 'error');
             loadDrafts();
+            if (onFail) onFail();
             return;
           }
           fillFormFromDraft(result.data);
@@ -1506,6 +1508,7 @@
         .catch(function (err) {
           console.error('[register-onboarding] draft fetch failed:', err);
           showToast('Could not open the draft.', 'error');
+          if (onFail) onFail();
         });
     }
 
@@ -1778,9 +1781,12 @@
           loadDrafts();
 
           var from = getParam('from');
+          var draftParam = from ? null : getParam('draft');
           loadTemplates();
           if (from) {
             prefillFromOnboarding(from);
+          } else if (draftParam) {
+            loadUserList();
           } else {
             loadUserList();
             loadSheets();
@@ -1788,6 +1794,16 @@
           }
           resetAttachments();
           resetExtraFieldsDraft();
+
+          if (draftParam) {
+            if (window.history && window.history.replaceState) {
+              window.history.replaceState(null, '', window.location.pathname);
+            }
+            openDraftById(draftParam, function () {
+              loadSheets();
+              loadDriveConfigs();
+            });
+          }
         })
         .catch(function (err) {
           console.error('[register-onboarding] auth check failed:', err);

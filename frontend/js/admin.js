@@ -295,7 +295,109 @@
       voList.appendChild(p);
     }
 
+    function draftPreparedBy(draft) {
+      var admin = draft.createdBy ? (draft.createdBy.name || draft.createdBy.email) : 'An admin';
+      if (draft.createdVia === 'ai') return admin + ' via AI (' + (draft.mcpClientName || 'AI app') + ')';
+      return admin;
+    }
+
+    function openDraftInForm(item) {
+      window.location.href = 'register-onboarding.html?draft=' + encodeURIComponent(item.id);
+    }
+
+    function deleteDraftFromList(item) {
+      showConfirm({
+        title: 'Delete this draft?',
+        message: 'The draft for ' + (item.fullName || item.email || 'this person') + ' is removed. No email was sent for it.',
+        confirmLabel: 'Delete draft',
+        danger: true
+      }).then(function (ok) {
+        if (!ok) return;
+        fetch(API_BASE + '/onboarding-drafts/' + encodeURIComponent(item.id), {
+          method: 'DELETE',
+          credentials: 'include',
+          headers: { 'Accept': 'application/json' }
+        })
+          .then(parseJson)
+          .then(function (result) {
+            if (handleApiFailure(result)) return;
+            if (result.status === 200 && result.data && result.data.deleted) {
+              showToast('Draft deleted.', 'success');
+            } else {
+              showToast((result.data && result.data.error) || 'Could not delete the draft.', 'error');
+            }
+            loadOnboardings();
+          })
+          .catch(function (err) {
+            console.error('[admin] delete draft failed:', err);
+            showToast('Could not delete the draft.', 'error');
+          });
+      });
+    }
+
+    function renderDraftRow(item) {
+      var draft = item.draft;
+      var openable = !draft.needsAttention;
+      var row = document.createElement('div');
+      row.className = 'onboarding-row is-draft' + (openable ? ' is-clickable' : '');
+
+      var info = document.createElement('div');
+      info.className = 'onboarding-row-info';
+
+      var name = document.createElement('div');
+      name.className = 'onboarding-row-name';
+      name.textContent = item.fullName || item.email || 'No person chosen';
+      info.appendChild(name);
+
+      var metaParts = [];
+      if (item.email) metaParts.push(item.email);
+      if (item.location) metaParts.push(formatLocation(item.location));
+      if (item.employmentType) metaParts.push(formatEmploymentType(item.employmentType));
+      metaParts.push('Prepared by ' + draftPreparedBy(draft));
+      if (item.createdAt) metaParts.push('Saved ' + new Date(item.createdAt).toLocaleDateString());
+
+      var meta = document.createElement('div');
+      meta.className = 'onboarding-row-meta';
+      meta.textContent = metaParts.join(' · ');
+      info.appendChild(meta);
+
+      var note = document.createElement('div');
+      note.className = 'onboarding-row-key' + (draft.needsAttention ? ' is-attention' : '');
+      if (draft.needsAttention) {
+        note.textContent = draft.attention || 'Sending was interrupted; check the onboardings list before sending again.';
+      } else if (draft.missing && draft.missing.length) {
+        note.textContent = 'Not sent yet. Missing: ' + draft.missing.join(', ');
+      } else {
+        note.textContent = 'Not sent yet. Ready to send.';
+      }
+      info.appendChild(note);
+
+      row.appendChild(info);
+
+      var actions = document.createElement('div');
+      actions.className = 'onboarding-row-actions';
+
+      var badge = document.createElement('span');
+      badge.className = 'onboarding-badge status-draft';
+      badge.textContent = 'Draft';
+      actions.appendChild(badge);
+
+      var menuItems = [];
+      if (openable) menuItems.push({ label: 'Open Draft', onSelect: function () { openDraftInForm(item); } });
+      if (!draft.needsAttention) {
+        menuItems.push({ label: 'Delete Draft', danger: true, onSelect: function () { deleteDraftFromList(item); } });
+      }
+      if (menuItems.length) actions.appendChild(window.NKSRowMenu.build(menuItems));
+
+      row.appendChild(actions);
+
+      if (openable) row.addEventListener('click', function () { openDraftInForm(item); });
+
+      return row;
+    }
+
     function renderOnboardingRow(item) {
+      if (item.isDraft) return renderDraftRow(item);
       var row = document.createElement('div');
       var canOpenRow = item.status === 'completed' ? can('view_onboarding_results') : canViewProgress();
       row.className = 'onboarding-row' + (canOpenRow ? ' is-clickable' : '');
@@ -1952,16 +2054,59 @@
       filtered.forEach(function (item) { voList.appendChild(renderOnboardingRow(item)); });
     }
 
+    function draftToItem(draft) {
+      return {
+        id: draft.id,
+        isDraft: true,
+        status: 'draft',
+        fullName: draft.person ? draft.person.name : '',
+        email: draft.person ? draft.person.email : '',
+        location: draft.location,
+        employmentType: draft.employmentType,
+        createdAt: draft.updatedAt || draft.createdAt,
+        draft: draft
+      };
+    }
+
+    var DRAFT_PAGE_LIMIT = 100;
+    var DRAFT_MAX_PAGES = 10;
+
+    function fetchAllDrafts() {
+      if (!can('manage_onboardings')) return Promise.resolve([]);
+      var collected = [];
+      function page(cursor, n) {
+        var url = API_BASE + '/onboarding-drafts?limit=' + DRAFT_PAGE_LIMIT + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
+        return fetch(url, { method: 'GET', credentials: 'include', headers: { 'Accept': 'application/json' } })
+          .then(parseJson)
+          .then(function (result) {
+            if (result.status !== 200 || !result.data || !Array.isArray(result.data.drafts)) return collected;
+            collected = collected.concat(result.data.drafts);
+            if (result.data.nextCursor && n + 1 < DRAFT_MAX_PAGES) return page(result.data.nextCursor, n + 1);
+            return collected;
+          });
+      }
+      return page(null, 0).catch(function (err) {
+        console.error('[admin] drafts fetch failed:', err);
+        return collected;
+      });
+    }
+
+    var onboardingsLoadSeq = 0;
+
     function loadOnboardings() {
+      var seq = ++onboardingsLoadSeq;
       setOnboardingsMessage('Loading onboardings…');
 
-      fetch(API_BASE + '/onboardings', {
+      var onboardingsRequest = fetch(API_BASE + '/onboardings', {
         method: 'GET',
         credentials: 'include',
         headers: { 'Accept': 'application/json' }
-      })
-        .then(parseJson)
-        .then(function (result) {
+      }).then(parseJson);
+
+      Promise.all([onboardingsRequest, fetchAllDrafts()])
+        .then(function (results) {
+          if (seq !== onboardingsLoadSeq) return;
+          var result = results[0];
           if (handleApiFailure(result)) {
             setOnboardingsMessage('Could not load onboardings.');
             return;
@@ -1970,10 +2115,11 @@
             setOnboardingsMessage('Could not load onboardings.');
             return;
           }
-          onboardingsCache = result.data;
+          onboardingsCache = results[1].map(draftToItem).concat(result.data);
           applyOnboardingsFilter();
         })
         .catch(function (err) {
+          if (seq !== onboardingsLoadSeq) return;
           console.error('[admin] onboardings fetch failed:', err);
           setOnboardingsMessage('Could not load onboardings.');
         });
@@ -1984,6 +2130,8 @@
         showModal('admin-view-onboardings-modal');
         voSearchInput.value = '';
         voStatusFilter.value = '';
+        var draftOption = voStatusFilter.querySelector('option[value="draft"]');
+        if (draftOption) draftOption.hidden = !can('manage_onboardings');
         loadOnboardings();
       });
     }
