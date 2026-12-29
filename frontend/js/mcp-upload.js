@@ -9,7 +9,7 @@ document.addEventListener('DOMContentLoaded', function () {
   var API_BASE = '/api';
   var UPLOAD = API_BASE + '/mcp/upload';
   var MULTIPART_ROOM = 8192;
-  var MB = 1024 * 1024;
+  var MB = 1000 * 1000;
 
   var token = '';
   try {
@@ -42,6 +42,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
   var info = null;
   var limitBytes = 0;
+  var limitApprox = false;
+  var expiresAtMs = NaN;
   var queue = [];
   var uploading = false;
   var stopped = false;
@@ -88,8 +90,12 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   function formatMb(bytes) {
-    var value = Math.floor((bytes / MB) * 10) / 10;
+    var value = Math.round((bytes / MB) * 10) / 10;
     return (value % 1 === 0 ? value.toFixed(0) : value.toFixed(1)) + ' MB';
+  }
+
+  function limitText() {
+    return (limitApprox ? 'about ' : '') + formatMb(limitBytes);
   }
 
   function formatIst(value) {
@@ -118,7 +124,7 @@ document.addEventListener('DOMContentLoaded', function () {
       dropSub.textContent = 'This link has all the files it accepts.';
       noticeEl.textContent = 'This link already has ' + info.maxFiles + ' files, the most it accepts. Ask your AI app for a new link if you need to add more.';
     } else if (!stopped) {
-      dropSub.textContent = 'Up to ' + left + (left === 1 ? ' more file' : ' more files') + ', ' + formatMb(limitBytes) + ' each.';
+      dropSub.textContent = 'Up to ' + left + (left === 1 ? ' more file' : ' more files') + ', ' + limitText() + ' each.';
     }
   }
 
@@ -175,7 +181,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
   function uploadError(status, data) {
     var reason = data && data.reason;
-    if (reason === 'file_too_large' || status === 413) return 'Too large. Each file must be ' + formatMb(limitBytes) + ' or smaller.';
+    if (reason === 'file_too_large' || status === 413) return 'Too large. Each file must be ' + limitText() + ' or smaller.';
     if (reason === 'link_full') return 'Not uploaded: the link already has ' + info.maxFiles + ' files.';
     if (reason === 'rate_limited' || status === 429) return 'Not uploaded: too many uploads. Wait a minute and try again.';
     if (reason === 'link_expired') return 'Not uploaded: the link has expired.';
@@ -194,6 +200,9 @@ document.addEventListener('DOMContentLoaded', function () {
   function next() {
     if (!queue.length) {
       uploading = false;
+      if (!stopped && !isNaN(expiresAtMs) && expiresAtMs <= Date.now()) {
+        stopUploads(PROBLEMS.link_expired[0] + '. ' + PROBLEMS.link_expired[1]);
+      }
       return;
     }
     uploading = true;
@@ -269,7 +278,7 @@ document.addEventListener('DOMContentLoaded', function () {
         return;
       }
       if (file.size > limitBytes) {
-        setRow(row, 'is-error', 'Too large. Each file must be ' + formatMb(limitBytes) + ' or smaller.');
+        setRow(row, 'is-error', 'Too large. Each file must be ' + limitText() + ' or smaller.');
         announce(file.name + ' is too large to upload.');
         return;
       }
@@ -321,9 +330,10 @@ document.addEventListener('DOMContentLoaded', function () {
       filesUploaded: Number(data.filesUploaded) || 0,
       maxFiles: Number(data.maxFiles) || 10
     };
-    var maxBytes = Number(data.maxBytes) || 10 * MB;
+    var maxBytes = Number(data.maxBytes) || 10 * 1024 * 1024;
     var requestLimit = Number(data.requestLimitBytes) || maxBytes;
     limitBytes = Math.min(maxBytes, requestLimit - MULTIPART_ROOM);
+    limitApprox = limitBytes < maxBytes;
 
     adminEl.textContent = data.adminName || 'an admin';
     clientEl.textContent = data.clientName || 'an AI app';
@@ -332,11 +342,12 @@ document.addEventListener('DOMContentLoaded', function () {
     purposeEl.hidden = !hasPurpose;
     purposeEl.textContent = hasPurpose ? data.purpose : '';
     expiresEl.textContent = formatIst(data.expiresAt);
-    limitEl.textContent = formatMb(limitBytes);
+    limitEl.textContent = limitText();
     renderCount();
     showState('ready', 'Upload files for ' + adminEl.textContent + ' via ' + clientEl.textContent + '.');
 
     var expiresAt = new Date(data.expiresAt).getTime();
+    expiresAtMs = expiresAt;
     if (!isNaN(expiresAt)) {
       var wait = expiresAt - Date.now();
       if (wait <= 0) {

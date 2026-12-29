@@ -410,7 +410,9 @@ router.delete('/onboarding-drafts/:id', ...manageOnboardings, async (req: Reques
 router.post('/onboarding-drafts/:id/send', ...manageOnboardings, async (req: Request, res: Response) => {
   try {
     const actor = await actorFromRequest(req);
-    sendServiceResult(res, 200, await sendDraft(actor, String(req.params.id)));
+    const sent = await sendDraft(actor, String(req.params.id));
+    const auth = await OnboardingAuth.findById(sent.onboardingId, { onboardingKey: 1 }).lean().catch(() => null);
+    sendServiceResult(res, 200, { ...sent, onboardingKey: auth?.onboardingKey ?? null });
   } catch (err) {
     handleServiceError(res, err, 'admin/onboarding-drafts/:id/send', 'Failed to send the draft.');
   }

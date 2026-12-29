@@ -149,12 +149,13 @@ test('save, list, open, update, send and delete drafts through the dashboard API
   const sent = await api(`/onboarding-drafts/${draft.id}/send`, manager, { method: 'POST' });
   assert.equal(sent.status, 200);
   const sentBody = await json(sent);
-  assert.deepEqual(Object.keys(sentBody).sort(), ['id', 'onboardingId', 'person', 'status']);
+  assert.deepEqual(Object.keys(sentBody).sort(), ['id', 'onboardingId', 'onboardingKey', 'person', 'status']);
   assert.equal(sentBody.status, 'sent');
   for (let i = 0; i < 100 && mails.length <= before; i++) await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(mails[mails.length - 1].subject, 'Ada Lovelace | Welcome Ada');
   const auth = await OnboardingAuth.findById(sentBody.onboardingId).lean();
   assert.equal(auth?.ttl, 36000);
+  assert.equal(sentBody.onboardingKey, auth?.onboardingKey, 'single send returns the onboarding key like register-onboarding');
 
   const again = await api(`/onboarding-drafts/${draft.id}/send`, manager, { method: 'POST' });
   assert.equal(again.status, 409);

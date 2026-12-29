@@ -483,6 +483,7 @@
           });
 
           driveSelect.value = selectedId || '';
+          driveSelect.dataset.loaded = 'true';
         })
         .catch(function (err) {
           console.error('[register-onboarding] drive fetch failed:', err);
@@ -503,6 +504,7 @@
           }
           sheetsCache = result.data.sheets;
           renderSheetOptions(selectedId);
+          sheetSelect.dataset.loaded = 'true';
         })
         .catch(function (err) {
           console.error('[register-onboarding] sheets fetch failed:', err);
@@ -868,7 +870,7 @@
           return;
         }
 
-        if (new Date(expirationDate).getTime() <= Date.now()) {
+        if (new Date(openDraft ? draftExpiryValue(expirationDate) : expirationDate).getTime() <= Date.now()) {
           setFormStatus(registerOnboardingStatus, 'Expiration date must be in the future.', 'error');
           return;
         }
@@ -973,6 +975,10 @@
     var draftsCache = [];
     var draftsCursor = null;
     var draftsLoading = false;
+    var draftsInFlight = Promise.resolve();
+    var draftsReloadQueued = false;
+    var draftsLimitHint = document.getElementById('ro-drafts-limit');
+    var MAX_SEND_SELECTED = 50;
 
     function jsonRequest(method, url, body) {
       var options = { method: method, credentials: 'include', headers: { 'Accept': 'application/json' } };
@@ -1031,8 +1037,11 @@
 
     function syncSendSelected() {
       var count = selectedDraftIds().length;
-      draftsSendBtn.disabled = count === 0;
+      var tooMany = count > MAX_SEND_SELECTED;
+      draftsSendBtn.disabled = count === 0 || tooMany;
       draftsSendBtn.textContent = count ? 'Send selected (' + count + ')' : 'Send selected';
+      draftsLimitHint.hidden = !tooMany;
+      draftsLimitHint.textContent = tooMany ? 'You can send at most ' + MAX_SEND_SELECTED + ' drafts at a time. Untick ' + (count - MAX_SEND_SELECTED) + ' to continue.' : '';
     }
 
     function cell(row, text, tag) {
@@ -1112,7 +1121,10 @@
     }
 
     function loadDrafts(more) {
-      if (draftsLoading) return Promise.resolve();
+      if (draftsLoading) {
+        if (!more) draftsReloadQueued = true;
+        return draftsInFlight;
+      }
       draftsLoading = true;
       var url = DRAFTS_URL + '?status=&limit=' + DRAFTS_PAGE_SIZE;
       if (more && draftsCursor) url += '&cursor=' + encodeURIComponent(draftsCursor);
@@ -1121,7 +1133,7 @@
         if (!draftsCache.length) draftsMessage.textContent = 'Loading drafts…';
       }
 
-      return jsonRequest('GET', url)
+      draftsInFlight = jsonRequest('GET', url)
         .then(function (result) {
           if (handleApiFailure(result)) return;
           if (result.status !== 200 || !result.data || !Array.isArray(result.data.drafts)) {
@@ -1146,7 +1158,14 @@
           draftsMessage.hidden = false;
           draftsMessage.textContent = 'Could not load drafts.';
         })
-        .finally(function () { draftsLoading = false; });
+        .finally(function () {
+          draftsLoading = false;
+          if (draftsReloadQueued) {
+            draftsReloadQueued = false;
+            return loadDrafts();
+          }
+        });
+      return draftsInFlight;
     }
 
     draftsMoreBtn.addEventListener('click', function () { loadDrafts(true); });
@@ -1292,9 +1311,11 @@
             if (handleApiFailure(result)) return;
             if (result.status !== 200 || !result.data || !Array.isArray(result.data.results)) {
               draftsResults.textContent = errorText(result, 'Could not send the drafts.');
+              draftsResults.focus();
               return;
             }
             showSendResults(result.data);
+            draftsResults.focus();
             if (openDraft && result.data.results.some(function (r) { return r.id === openDraft.id && r.status === 'sent'; })) {
               resetToBlankForm();
             }
@@ -1302,6 +1323,7 @@
           .catch(function (err) {
             console.error('[register-onboarding] send selected failed:', err);
             draftsResults.textContent = 'Could not send the drafts. Check the onboardings list before trying again.';
+            draftsResults.focus();
           })
           .finally(function () { loadDrafts(); });
       });
@@ -1317,7 +1339,20 @@
     function dateInputValue(value) {
       if (!value) return '';
       var date = new Date(value);
-      return isNaN(date.getTime()) ? '' : date.toISOString().slice(0, 10);
+      return isNaN(date.getTime()) ? '' : date.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    }
+
+    function draftExpiryValue(value) {
+      if (!value) return null;
+      if (openDraft && openDraft.expirationDate && value === dateInputValue(openDraft.expirationDate)) {
+        return new Date(openDraft.expirationDate).toISOString();
+      }
+      return value + 'T23:59:59+05:30';
+    }
+
+    function keptConfig(select, stored) {
+      if (openDraft && select && select.dataset.loaded !== 'true') return stored || null;
+      return select && select.value ? select.value : null;
     }
 
     function listValue(id) {
@@ -1336,7 +1371,7 @@
         location: value('ro-location') || null,
         department: value('ro-department') || null,
         employmentType: value('ro-employment-type') || null,
-        expirationDate: value('ro-expiration-date') || null,
+        expirationDate: draftExpiryValue(value('ro-expiration-date')),
         ttl: ttl && ttl > 0 ? ttl : null,
         title: titleInput && titleInput.value.trim() ? titleInput.value.trim() : null,
         extraContent: markdown ? markdownToHtml(markdown) : null,
@@ -1345,8 +1380,8 @@
         bcc: listValue('ro-bcc'),
         attachmentIds: roAttachments.filter(function (a) { return a.id; }).map(function (a) { return a.id; }),
         extraFields: extraFieldsDraft.length ? extraFieldsDraft : null,
-        sheetId: sheetSelect && sheetSelect.value ? sheetSelect.value : null,
-        driveId: driveSelect && driveSelect.value ? driveSelect.value : null
+        sheetId: keptConfig(sheetSelect, openDraft && openDraft.sheetId),
+        driveId: keptConfig(driveSelect, openDraft && openDraft.driveId)
       };
     }
 
@@ -1417,8 +1452,20 @@
       });
       renderAttachmentsList();
 
-      loadSheets(draft.sheetId || undefined);
-      loadDriveConfigs(draft.driveId || undefined);
+      if (sheetSelect) sheetSelect.value = draft.sheetId || '';
+      if (driveSelect) driveSelect.value = draft.driveId || '';
+      saveDraftBtn.disabled = true;
+      registerOnboardingSubmitBtn.disabled = true;
+      Promise.all([
+        loadSheets(draft.sheetId || undefined),
+        loadDriveConfigs(draft.driveId || undefined),
+        usersReady.catch(function () {})
+      ]).then(function () {
+        if (openDraft && openDraft.id === draft.id) {
+          saveDraftBtn.disabled = false;
+          registerOnboardingSubmitBtn.disabled = false;
+        }
+      });
 
       var userId = draft.person ? draft.person.id : '';
       usersReady.then(function () {
@@ -1462,6 +1509,17 @@
         });
     }
 
+    function handleDraftGone(result) {
+      if (result.status !== 409 && result.status !== 404) return false;
+      var message = result.status === 409
+        ? 'This draft was already sent, so it can no longer be changed. The form has been cleared.'
+        : 'This draft was deleted, so it can no longer be changed. The form has been cleared.';
+      resetToBlankForm();
+      setFormStatus(registerOnboardingStatus, message, 'error');
+      loadDrafts();
+      return true;
+    }
+
     function saveDraft() {
       clearFormStatus(registerOnboardingStatus);
       if (!document.getElementById('ro-user-id').value.trim()) {
@@ -1497,8 +1555,11 @@
             loadDrafts();
             return;
           }
+          if (wasOpen && handleDraftGone(result)) {
+            originalText = saveDraftBtn.textContent;
+            return;
+          }
           setFormStatus(registerOnboardingStatus, errorText(result, 'Could not save the draft.'), 'error');
-          if (result.status === 409 || result.status === 404) loadDrafts();
         })
         .catch(function (err) {
           console.error('[register-onboarding] draft save failed:', err);
@@ -1523,11 +1584,11 @@
         .then(function (saved) {
           if (handleApiFailure(saved)) return null;
           if (saved.status !== 200 || !saved.data || !saved.data.id) {
+            if (handleDraftGone(saved)) return null;
             setFormStatus(registerOnboardingStatus, errorText(saved, 'Could not save the draft before sending.'), 'error');
-            if (saved.status === 409 || saved.status === 404) loadDrafts();
             return null;
           }
-          openDraft = saved.data;
+          showDraftMode(saved.data);
           return jsonRequest('POST', DRAFTS_URL + '/' + encodeURIComponent(draftId) + '/send');
         })
         .then(function (result) {
@@ -1535,8 +1596,21 @@
           if (result.status === 200 && result.data && result.data.status === 'sent') {
             var who = personLabel(result.data.person || (openDraft && openDraft.person));
             resetToBlankForm();
-            setFormStatus(registerOnboardingStatus, 'Onboarding invite sent to ' + who + '. The draft is marked as sent and its onboarding is in the onboardings list.', 'success');
+            setFormStatus(registerOnboardingStatus, 'Onboarding invite sent to ' + who + '. The draft is marked as sent.', 'success');
+            if (result.data.onboardingKey) {
+              registerOnboardingStatus.appendChild(document.createElement('br'));
+              registerOnboardingStatus.appendChild(document.createTextNode('Onboarding link ready:'));
+              registerOnboardingStatus.appendChild(document.createElement('br'));
+              var sentLinkEl = document.createElement('span');
+              sentLinkEl.className = 'admin-result-value';
+              sentLinkEl.textContent = window.location.origin + '/verify-onboarding.html?id=' + encodeURIComponent(result.data.onboardingKey);
+              registerOnboardingStatus.appendChild(sentLinkEl);
+            }
             loadDrafts();
+            return;
+          }
+          if (result.status === 409 || result.status === 404) {
+            handleDraftGone(result);
             return;
           }
           setFormStatus(registerOnboardingStatus, errorText(result, 'Could not send the invite. The draft was saved.'), 'error');

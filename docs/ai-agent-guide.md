@@ -141,7 +141,7 @@ The server offers four ready-made prompts, shown only when you have the tools th
 Files cannot travel through the chat, so the user uploads them on a web page:
 
 1. Call `create_upload_link` with a short `purpose` (for example "Offer letter for Ada Lovelace"; no sensitive data). You get `uploadLinkId`, `url` and `expiresAt`.
-2. Give the `url` to the user. It works for 30 minutes and takes up to 10 files (each at most 10 MB; on the live site uploads above about 4.5 MB are refused). The page shows "Uploading for <admin> via <your app>". Do not open the link yourself.
+2. Give the `url` to the user. It works for 30 minutes and takes up to 10 files (each about 4.5 MB at most; the page shows this limit and refuses larger files). The page shows "Uploading for <admin> via <your app>". Do not open the link yourself.
 3. When the user says they are done, call `list_upload_link_files` with the `uploadLinkId`. It lists `attachmentId`, name, size and upload time. An empty list means nothing was uploaded yet.
 4. Pass the `attachmentId`s as `attachmentIds` to `preview_email_to_user`, `preview_group_email`, `create_onboarding_draft` or `update_onboarding_draft`.
 
@@ -194,7 +194,7 @@ The golden rule: **one user confirmation, at most one email.** When unsure wheth
 | One tool call | Stopped after 20 seconds |
 | Request body | 1 MB |
 | Confirmation token | 15 minutes, single use |
-| Upload link | 30 minutes, 10 files, 10 MB per file (about 4.5 MB on the live site); 30 uploads per minute per network, 20 per link |
+| Upload link | 30 minutes, 10 files, about 4.5 MB per file (the hosting request limit; stored files may be up to 10 MB); 30 uploads per minute per network, 20 per link |
 | Connection | 1 hour to 30 days, chosen by the admin on approval (default 1 day) |
 | Access token / refresh token | 1 hour / 30 days (rotated on each use), never past the connection's end |
 

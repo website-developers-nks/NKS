@@ -128,12 +128,12 @@ AI apps can't pass files through MCP, so the AI asks you to upload them on a sho
 
 Rules:
 
-- A link lasts **30 minutes** and accepts up to **10 files**, each up to 10 MB like dashboard attachments; on Vercel the 4.5 MB request limit applies.
+- A link lasts **30 minutes** and accepts up to **10 files**, each up to 10 MB like dashboard attachments; the 4.5 MB hosting request limit applies, so the page says each file can be about 4.5 MB.
 - Only the SHA-256 of the link secret is stored. The link record is removed a day after it expires.
 - Uploads stop as soon as the AI connection is disconnected or expires.
 - The AI can attach only files uploaded through a link from the **same admin and the same connection** (`attachment_not_allowed` otherwise). Files you uploaded in the dashboard are never attachable by the AI. The send step checks this again.
 - Audit log: `ai.upload_link_created` and `ai.file_uploaded` (file name, size and link id; never the contents).
-- Endpoints (inside the MCP kill switch). The page reads the token from the URL fragment (`#nksu_…`) and sends it only as `Authorization: Bearer nksu_…`; it never appears in a URL path or query, a log line, an error or an audit entry. `GET /api/mcp/upload/info` returns `{ adminName, clientName, purpose, expiresAt, filesUploaded, maxFiles, maxBytes, requestLimitBytes }`. `maxBytes` (10 MB) is the stored-file limit and `requestLimitBytes` (4,500,000) is the hosting request limit; the page shows the smaller of the two as the per-file limit. `POST /api/mcp/upload` takes one multipart `file` per request and returns `{ attachmentId, name, size }`. Errors: `404 link_not_found` (also for a missing or malformed header), `410 link_expired`, `410 connection_ended`, `409 link_full`, `413 file_too_large`, `400 invalid_upload`, `429 rate_limited` (30 uploads per minute per IP, 20 per link).
+- Endpoints (inside the MCP kill switch). The page reads the token from the URL fragment (`#nksu_…`) and sends it only as `Authorization: Bearer nksu_…`; it never appears in a URL path or query, a log line, an error or an audit entry. `GET /api/mcp/upload/info` returns `{ adminName, clientName, purpose, expiresAt, filesUploaded, maxFiles, maxBytes, requestLimitBytes }`. `maxBytes` (10 MB) is the stored-file limit and `requestLimitBytes` (4,500,000) is the hosting request limit; the page shows the smaller of the two as the per-file limit, in decimal megabytes ("about 4.5 MB" when the request limit is the smaller one; it keeps a few KB back for the multipart wrapper and refuses larger files before uploading). `POST /api/mcp/upload` takes one multipart `file` per request and returns `{ attachmentId, name, size }`. Errors: `404 link_not_found` (also for a missing or malformed header), `410 link_expired`, `410 connection_ended`, `409 link_full`, `413 file_too_large`, `400 invalid_upload`, `429 rate_limited` (30 uploads per minute per IP, 20 per link).
 
 ## Limits
 
