@@ -19,6 +19,8 @@ import { consumeConfirmation, createConfirmation } from '../confirmations';
 import { McpContext } from '../context';
 import { consumeSendQuota } from '../limits';
 import { ToolDef, ToolResult, defineTool } from '../tool-registry';
+import { AiAttachmentFile } from '../../services/admin/ai-attachments.service';
+import { NO_ATTACHMENTS_LINE, attachedFilesOutput, attachmentIdsInput, attachmentLines, checkAiAttachments } from './uploads';
 import {
   CONFIRM_LINE,
   PREVIEW_ANNOTATIONS,
@@ -149,14 +151,12 @@ function emailTextBlock(rendered: RenderedEmail): string[] {
   return ['--- Email text ---', rendered.text.trim(), '--- End of email ---'];
 }
 
-const NO_ATTACHMENTS = 'No attachments (add them in the dashboard if needed)';
-
 function scheduleNotIncluded(scheduledAt: string | undefined): string[] {
   return scheduledAt ? [] : ['Sends right after confirmation (not scheduled)'];
 }
 
 function userEmailNotIncluded(prepared: PreparedUserEmail): string[] {
-  const items = [NO_ATTACHMENTS];
+  const items = prepared.email.attachmentIds.length ? [] : [NO_ATTACHMENTS_LINE];
   if (!prepared.email.cc?.length) items.push('No CC');
   if (!prepared.email.bcc?.length) items.push('No BCC');
   if (!prepared.email.subtitle?.trim()) items.push('No subtitle');
@@ -165,7 +165,7 @@ function userEmailNotIncluded(prepared: PreparedUserEmail): string[] {
 }
 
 function groupEmailNotIncluded(prepared: PreparedGroupEmail, memberCcGiven: boolean): string[] {
-  const items = [NO_ATTACHMENTS];
+  const items = prepared.attachmentIds.length ? [] : [NO_ATTACHMENTS_LINE];
   if (!prepared.compose.cc?.length) items.push('No CC');
   if (!prepared.compose.bcc?.length) items.push(prepared.addressing === 'bcc' ? 'No extra BCC besides the members' : 'No BCC');
   if (prepared.mode === 'separate' && !memberCcGiven) items.push('No per-member CC');
@@ -217,6 +217,10 @@ async function peopleNames(ids: string[]): Promise<string[]> {
     const name = `${user.firstName ?? ''} ${user.lastName ?? ''}`.trim();
     return name ? `${name} <${user.email}>` : user.email;
   });
+}
+
+async function recheckAttachments(ctx: McpContext, ids: string[] | undefined): Promise<AiAttachmentFile[]> {
+  return ids?.length ? checkAiAttachments(ctx, ids) : [];
 }
 
 function sendQuotaHook(ctx: McpContext, markSent: () => Promise<void>) {
@@ -591,6 +595,7 @@ interface PreviewUserInput {
   replyToEmailId?: string;
   replyToOnboardingId?: string;
   sendAt?: string;
+  attachmentIds?: string[];
 }
 
 export const previewEmailToUserTool = defineTool({
@@ -600,9 +605,10 @@ export const previewEmailToUserTool = defineTool({
     'Prepare an email to one person and show exactly how it will look, without sending it.',
     'body is Markdown, converted and cleaned exactly like the dashboard composer; placeholders like {{firstName}} are filled in.',
     'To continue a conversation, give replyToEmailId or replyToOnboardingId from list_conversations: the subject becomes "Re: ..." and the email is threaded.',
-    `sendAt schedules it (ISO 8601 with an offset, e.g. ${SEND_AT_EXAMPLE}); the preview shows the time in IST. Attachments cannot be added here; use the dashboard for those.`,
-    'Returns the rendered email, recipients, schedule, notIncluded and a confirmationToken valid for 15 minutes. Show the preview to the user, and only after they agree call send_email_to_user with the token.',
-    askOptionalFirst('CC, BCC, subtitle, a scheduled send time; and remind them that attachments are not possible here'),
+    `sendAt schedules it (ISO 8601 with an offset, e.g. ${SEND_AT_EXAMPLE}); the preview shows the time in IST.`,
+    'To attach documents, call create_upload_link, let the user upload the files, then pass the attachmentIds from list_upload_link_files.',
+    'Returns the rendered email, recipients, attachments, schedule, notIncluded and a confirmationToken valid for 15 minutes. Show the preview to the user, and only after they agree call send_email_to_user with the token.',
+    askOptionalFirst('CC, BCC, subtitle, a scheduled send time, documents to attach'),
   ].join(' '),
   scope: 'admin.write',
   anyOf: EMAIL,
@@ -611,10 +617,12 @@ export const previewEmailToUserTool = defineTool({
     ...composeInput,
     replyToEmailId: objectId('email').optional().describe('Reply to this earlier email (id from list_conversations).'),
     replyToOnboardingId: objectId('onboarding').optional().describe('Reply in the thread of this onboarding invite (id from list_conversations).'),
+    attachmentIds: attachmentIdsInput,
   },
   output: {
     preview: previewOutput,
     recipients: recipientsOutput,
+    attachments: attachedFilesOutput,
     schedule: scheduleOutput,
     userId: z.string(),
     ...notIncludedShape,
@@ -624,6 +632,7 @@ export const previewEmailToUserTool = defineTool({
   audit: 'always',
   handler: async (input: PreviewUserInput, ctx: McpContext) => {
     const userId = await resolveUserId(input);
+    const files = await checkAiAttachments(ctx, input.attachmentIds);
     const prepared = await emailToolDeps.prepareUserEmail(ctx.actor, {
       userId,
       title: input.title,
@@ -634,12 +643,14 @@ export const previewEmailToUserTool = defineTool({
       sendAt: input.sendAt,
       replyToEmailId: input.replyToEmailId,
       onboardingId: input.replyToOnboardingId,
+      attachmentIds: files.map((file) => file.attachmentId),
     });
     const { confirmationToken, expiresAt } = await createConfirmation(ctx, 'send_email_to_user', prepared);
     const notIncluded = userEmailNotIncluded(prepared);
     const structured = {
       preview: previewOf(prepared.rendered),
       recipients: recipientsOf(prepared.rendered),
+      attachments: files,
       schedule: maybeDateIST(prepared.email.scheduledAt),
       userId: prepared.userId,
       notIncluded,
@@ -649,6 +660,7 @@ export const previewEmailToUserTool = defineTool({
     const summary = [
       `Email preview for ${addressText(prepared.recipient)}. Nothing has been sent.`,
       ...renderedLines(prepared.rendered),
+      ...attachmentLines(files),
       scheduleLine(prepared.email.scheduledAt),
       ...notIncludedLines(notIncluded),
       ...emailTextBlock(prepared.rendered),
@@ -695,6 +707,7 @@ export const sendEmailToUserTool = defineTool({
       'send_email_to_user',
       input.confirmationToken,
       async (prepared: PreparedUserEmail, markSent) => {
+        await recheckAttachments(ctx, prepared.email.attachmentIds);
         const sent = await emailToolDeps.executeUserEmail(ctx.actor, prepared, sendMeta(ctx), sendQuotaHook(ctx, markSent));
         const out: Record<string, unknown> = {
           emailId: sent.id,
@@ -738,6 +751,7 @@ interface PreviewGroupInput {
   replyToId?: string;
   onlyMembers?: string[];
   sendAt?: string;
+  attachmentIds?: string[];
 }
 
 async function resolveMemberCc(raw: Record<string, string[]> | undefined): Promise<Record<string, string[]> | undefined> {
@@ -777,10 +791,11 @@ export const previewGroupEmailTool = defineTool({
     'mode combined sends one email to everyone, with addressing to (everyone sees each other) or bcc (members hidden).',
     'onlyMembers limits it to some members (user ids or emails), e.g. only those who have not submitted their onboarding; people whose accounts no longer exist are listed in skippedMembers.',
     'replyToId (an id from list_sent_emails for this group) sends it as a reply in the earlier thread; members without a thread get a new email (unthreaded).',
-    `sendAt schedules it (ISO 8601 with an offset, e.g. ${SEND_AT_EXAMPLE}); the preview shows the time in IST. Attachments cannot be added here; use the dashboard for those.`,
-    'Returns the recipient list with each one\'s CC, one rendered sample, thread counts, notIncluded and a confirmationToken valid for 15 minutes.',
+    `sendAt schedules it (ISO 8601 with an offset, e.g. ${SEND_AT_EXAMPLE}); the preview shows the time in IST.`,
+    'To attach documents (the same files for every member), call create_upload_link, let the user upload the files, then pass the attachmentIds from list_upload_link_files.',
+    'Returns the recipient list with each one\'s CC, one rendered sample, attachments, thread counts, notIncluded and a confirmationToken valid for 15 minutes.',
     'Show the preview to the user, and only after they agree call send_group_email with the token.',
-    askOptionalFirst('CC, BCC, per-member CC in separate mode, subtitle, a scheduled send time; and remind them that attachments are not possible here'),
+    askOptionalFirst('CC, BCC, per-member CC in separate mode, subtitle, a scheduled send time, documents to attach'),
   ].join(' '),
   scope: 'admin.write',
   anyOf: EMAIL,
@@ -800,6 +815,7 @@ export const previewGroupEmailTool = defineTool({
       .max(300)
       .optional()
       .describe('Send only to these members (user ids or emails). Leave out to send to everyone in the group.'),
+    attachmentIds: attachmentIdsInput,
   },
   output: {
     groupId: z.string(),
@@ -822,6 +838,7 @@ export const previewGroupEmailTool = defineTool({
       .describe('Separate mode: the first member\'s email. Combined mode: the one email.'),
     threaded: z.number().int().optional().describe('Replies only: members whose email continues the earlier thread.'),
     unthreaded: z.number().int().optional().describe('Replies only: members who get a new email because they have no thread.'),
+    attachments: attachedFilesOutput,
     schedule: scheduleOutput,
     ...notIncludedShape,
     ...confirmationShape,
@@ -831,6 +848,7 @@ export const previewGroupEmailTool = defineTool({
   handler: async (input: PreviewGroupInput, ctx: McpContext) => {
     const memberCc = await resolveMemberCc(input.memberCc);
     const only = input.onlyMembers ? await resolveRefs(input.onlyMembers, 'member in onlyMembers') : undefined;
+    const files = await checkAiAttachments(ctx, input.attachmentIds);
     const prepared = await emailToolDeps
       .prepareGroupEmail(ctx.actor, {
         groupId: input.groupId,
@@ -845,6 +863,7 @@ export const previewGroupEmailTool = defineTool({
         memberCc,
         replyToId: input.replyToId,
         onlyMembers: only ? [...new Set(input.onlyMembers!.map((ref) => only.get(ref)!))] : undefined,
+        attachmentIds: files.map((file) => file.attachmentId),
       })
       .catch(explainNotMembers);
     const { confirmationToken, expiresAt } = await createConfirmation(ctx, 'send_group_email', prepared);
@@ -858,6 +877,7 @@ export const previewGroupEmailTool = defineTool({
       recipients: prepared.recipients,
       skippedMembers,
       sample: { ...previewOf(prepared.sample), ...recipientsOf(prepared.sample) },
+      attachments: files,
       schedule: maybeDateIST(prepared.compose.scheduledAt),
       notIncluded,
       confirmationToken,
@@ -885,6 +905,7 @@ export const previewGroupEmailTool = defineTool({
           : 'Reply: threaded as a reply to the earlier email.',
       );
     }
+    lines.push(...attachmentLines(files));
     lines.push(scheduleLine(prepared.compose.scheduledAt));
     lines.push(...notIncludedLines(notIncluded));
     lines.push(prepared.mode === 'separate' ? 'Sample (first member):' : 'The email:');
@@ -936,6 +957,7 @@ export const sendGroupEmailTool = defineTool({
       'send_group_email',
       input.confirmationToken,
       async (prepared: PreparedGroupEmail, markSent) => {
+        await recheckAttachments(ctx, prepared.attachmentIds);
         const sent = await emailToolDeps.executeGroupEmail(
           ctx.actor,
           prepared,

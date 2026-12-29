@@ -6,7 +6,8 @@ import { onboardingTools } from './onboarding';
 import { notificationTools } from './notifications';
 import { auditTools } from './audit';
 import { emailTools } from './emails';
+import { uploadTools } from './uploads';
 
 export function buildToolCatalog(catalog: () => ToolDef[]): ToolDef[] {
-  return [createWhoamiTool(catalog), ...userTools, ...groupTools, ...onboardingTools, ...emailTools, ...notificationTools, ...auditTools];
+  return [createWhoamiTool(catalog), ...userTools, ...groupTools, ...onboardingTools, ...emailTools, ...uploadTools, ...notificationTools, ...auditTools];
 }

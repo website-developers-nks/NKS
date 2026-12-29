@@ -31,6 +31,7 @@ import { McpToken } from '../../src/db/models/mcp-token.model';
 import { McpUsage } from '../../src/db/models/mcp-usage.model';
 import { McpConfirmation } from '../../src/db/models/mcp-confirmation.model';
 import { RateLimitHit } from '../../src/db/models/rate-limit-hit.model';
+import { McpUploadLink } from '../../src/db/models/mcp-upload-link.model';
 import { AuditLog, AuditAction, AuditCategory } from '../../src/db/models/audit-log.model';
 import { ExtraFieldType } from '../../src/lib/extra-fields';
 import { getMcpConfig } from '../../src/mcp/config';
@@ -152,6 +153,7 @@ before(async () => {
     McpClient.init(),
     McpUsage.init(),
     McpConfirmation.init(),
+    McpUploadLink.init(),
     RateLimitHit.init(),
   ]);
 
@@ -402,6 +404,9 @@ test('no read or preview tool returns answers, document names, keys, OTPs or pas
   });
   assert.match(invite.confirmationToken, /^nksc_/);
   await call(client, 'preview_onboarding_reminder', { onboardingId: String(auth._id) });
+  const link = await call(client, 'create_upload_link', { purpose: 'Privacy check' });
+  issued.push(link.url.split('#')[1]);
+  await call(client, 'list_upload_link_files', { uploadLinkId: link.uploadLinkId });
   await call(client, 'preview_email_to_user', {
     userId: String(sam._id),
     title: 'Hi {{firstName}}',
@@ -444,12 +449,12 @@ test('no read or preview tool returns answers, document names, keys, OTPs or pas
   const audits = await AuditLog.find({}).lean();
   const auditJson = JSON.stringify(audits);
   assert.ok(audits.some((entry) => entry.action === AuditAction.AiToolCalled));
-  for (const prefix of ['nksa_', 'nksr_', 'nksc_']) assert.ok(!auditJson.includes(prefix), `audit log holds a ${prefix} token`);
+  for (const prefix of ['nksa_', 'nksr_', 'nksc_', 'nksu_']) assert.ok(!auditJson.includes(prefix), `audit log holds a ${prefix} token`);
   for (const token of issued) assert.ok(!auditJson.includes(token));
 
   const logs = logLines.join('\n');
   assert.ok(logs.includes('[mcp]'), 'request log lines were captured');
-  for (const prefix of ['nksa_', 'nksr_', 'nksc_']) assert.ok(!logs.includes(prefix), `console output holds a ${prefix} token`);
+  for (const prefix of ['nksa_', 'nksr_', 'nksc_', 'nksu_']) assert.ok(!logs.includes(prefix), `console output holds a ${prefix} token`);
   for (const needle of ['SENTINEL-ANSWER', 'SENTINEL-DOC', ONBOARDING_KEY, ONBOARDING_OTP, ADMIN_OTP, 'Bring your laptop', 'Your desk is']) {
     assert.ok(!logs.includes(needle), `console output holds ${needle}`);
   }

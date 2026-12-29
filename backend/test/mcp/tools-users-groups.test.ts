@@ -40,6 +40,8 @@ const EMAIL_WRITE_TOOLS = [
   'send_group_email',
   'cancel_scheduled_email',
   'enable_replies',
+  'create_upload_link',
+  'list_upload_link_files',
 ];
 const ALL_READ_TOOLS = [...READ_TOOLS, ...EMAIL_READ_TOOLS];
 

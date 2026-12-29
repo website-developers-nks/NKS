@@ -273,7 +273,8 @@ test('email previews list what they will not include, and the descriptions say t
   for (const name of ['preview_email_to_user', 'preview_group_email']) {
     const description = String(tools.get(name)?.description);
     assert.match(description, /ask the user about the optional items \(CC, BCC/);
-    assert.match(description, /attachments are not possible here/);
+    assert.match(description, /documents to attach/);
+    assert.match(description, /create_upload_link/);
     assert.match(description, /read out notIncluded and ask the user to confirm/);
   }
   assert.match(String(tools.get('preview_group_email')?.description), /per-member CC/);
@@ -281,7 +282,7 @@ test('email previews list what they will not include, and the descriptions say t
   const minimalResult = await call(client, 'preview_email_to_user', { userId: String(ada._id), title: 'Hi', body: 'Hello' });
   assert.ok(!minimalResult.isError, text(minimalResult));
   assert.deepEqual((minimalResult.structuredContent as Structured).notIncluded, [
-    'No attachments (add them in the dashboard if needed)',
+    'No attachments (use create_upload_link to add files)',
     'No CC',
     'No BCC',
     'No subtitle',
@@ -299,13 +300,13 @@ test('email previews list what they will not include, and the descriptions say t
     bcc: ['audit@x.com'],
     sendAt: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString(),
   });
-  assert.deepEqual(full.notIncluded, ['No attachments (add them in the dashboard if needed)']);
+  assert.deepEqual(full.notIncluded, ['No attachments (use create_upload_link to add files)']);
 
   const group = await makeGroup('Not included group', [ada, bob]);
   const separate = await call(client, 'preview_group_email', { groupId: String(group._id), mode: 'separate', title: 'Hi', body: 'Hello' });
   assert.ok(!separate.isError, text(separate));
   assert.deepEqual((separate.structuredContent as Structured).notIncluded, [
-    'No attachments (add them in the dashboard if needed)',
+    'No attachments (use create_upload_link to add files)',
     'No CC',
     'No BCC',
     'No per-member CC',
@@ -324,7 +325,7 @@ test('email previews list what they will not include, and the descriptions say t
     cc: ['manager@x.com'],
   });
   assert.deepEqual(combined.notIncluded, [
-    'No attachments (add them in the dashboard if needed)',
+    'No attachments (use create_upload_link to add files)',
     'No extra BCC besides the members',
     'Sends right after confirmation (not scheduled)',
   ]);

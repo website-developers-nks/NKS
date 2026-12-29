@@ -13,6 +13,7 @@ import docUploadRouter from './routes/doc-upload.router';
 import adminRouter from './routes/admin.router';
 import cronRouter from './routes/cron.router';
 import mcpConsentRouter from './mcp/auth/consent.router';
+import mcpUploadRouter from './mcp/upload.router';
 import mcpRouter, { isMcpPublicPath } from './mcp/router';
 
 const app = express();
@@ -89,6 +90,7 @@ app.use('/api/docs', docUploadRouter);
 app.use('/api/admin', adminRouter);
 app.use('/api/cron', cronRouter);
 app.use('/api/mcp/oauth', mcpConsentRouter);
+app.use('/api/mcp/upload', mcpUploadRouter);
 
 // 404 handler for API routes (Express 5 syntax)
 app.use('/api/{*path}', (_req: Request, res: Response) => {
