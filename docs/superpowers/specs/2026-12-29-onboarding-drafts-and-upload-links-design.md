@@ -83,7 +83,7 @@ Audit actions: `onboarding.draft_created`, `onboarding.draft_updated`, `onboardi
 
 | Tool | Does |
 |---|---|
-| `create_onboarding_draft` | `userId` or `email`, optional company/location/department/employmentType/expirationDate/title/extraContent/cc/bcc/attachmentIds. Returns the draft summary, `missing` (fields still needed before it can be sent), `problems` (values to fix), `ready` and `notIncluded` ("custom questions and Google Sheet/Drive sync can be added by the admin when opening the draft"). The description says plainly that the AI cannot send invites: an admin reviews and sends drafts on the Register Onboarding page. |
+| `create_onboarding_draft` | `userId` or `email`, optional company/location/department/employmentType/expirationDate/title/extraContent/cc/bcc/attachmentIds. Returns the draft summary, `missing` (fields still needed before it can be sent), `problems` (values to fix), `ready` and `notIncluded` ("session length, custom questions and Google Sheet/Drive sync can only be set by the admin when opening the draft"). The description says plainly that the AI cannot send invites: an admin reviews and sends drafts on the Register Onboarding page. |
 | `update_onboarding_draft` | Only drafts with `createdVia='ai'` created by the same admin, still in draft status |
 | `delete_onboarding_draft` | Same restriction |
 | `list_onboarding_drafts` | Scope `admin.read`; Manage Onboardings or View Onboarding List. Drafts summary, with status filter. |

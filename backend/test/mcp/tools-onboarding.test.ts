@@ -344,7 +344,7 @@ test('create_onboarding_draft saves a partial draft by email, sends nothing and 
   assert.equal(out.draft.expiresAt.iso, '2099-01-15T18:29:59.000Z');
   assert.deepEqual(out.missing, ['Office location', 'Department', 'Employment type']);
   assert.deepEqual(out.notIncluded, [
-    'Custom questions and Google Sheet/Drive sync can be added by the admin when opening the draft in the dashboard',
+    'Session length (default 10:00), custom questions and Google Sheet/Drive sync can only be set by the admin when opening the draft in the dashboard',
     'No attachments (use create_upload_link to add files)',
     'Default subject ("<name> | Complete your onboarding - <company>")',
     'No extra CC',

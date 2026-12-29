@@ -623,6 +623,9 @@ export async function sendDraft(actor: AdminActor, id: string): Promise<{ id: st
   if (draft.status !== 'draft') throw draftSent();
   const view = await loadView(draft._id as Types.ObjectId);
   if (view.status !== 'draft') throw draftSent();
+  if (new Date(view.updatedAt).getTime() !== new Date(draft.updatedAt).getTime()) {
+    throw draftChanged();
+  }
   if (!view.ready) {
     const readiness = { missing: view.missing, problems: view.problems };
     throw new ServiceError(400, readinessMessage(readiness), 'draft_incomplete', readiness);
@@ -660,10 +663,14 @@ export async function sendDraft(actor: AdminActor, id: string): Promise<{ id: st
       attachmentsPreverified: true,
       beforeIrreversible: async () => {
         const won = await OnboardingDraft.findOneAndUpdate(
-          { _id: draft._id, status: 'draft' },
+          { _id: draft._id, status: 'draft', updatedAt: draft.updatedAt },
           { $set: { status: 'sent', sentAt: new Date(), sentBy: actor.admin._id } },
         );
-        if (!won) throw draftSent();
+        if (!won) {
+          const current = await OnboardingDraft.findById(draft._id, { status: 1 }).lean();
+          if (current && current.status === 'draft') throw draftChanged();
+          throw draftSent();
+        }
         claimed = true;
       },
       onCreated: (createdId) => {
@@ -700,6 +707,10 @@ export async function sendDraft(actor: AdminActor, id: string): Promise<{ id: st
     console.error('[onboarding-drafts] invite sent but the draft could not be reloaded', err);
   }
   return { id: String(draft._id), status: 'sent', onboardingId, person };
+}
+
+function draftChanged(): ServiceError {
+  return new ServiceError(409, 'This draft was changed while sending. Open it again and send.', 'draft_changed');
 }
 
 export class DraftInviteSentError extends ServiceError {

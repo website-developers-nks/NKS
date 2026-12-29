@@ -247,6 +247,25 @@ test('two sends of the same draft at once create one onboarding', async () => {
   assert.equal(await OnboardingAuth.countDocuments({ user: bob._id }), before + 1);
 });
 
+test('a draft changed during a send is not sent with the older content', async () => {
+  const draft = await drafts.createDraft(manager(), complete(bob));
+  const before = await OnboardingAuth.countDocuments({ user: bob._id });
+  const original = OnboardingDraft.findOneAndUpdate.bind(OnboardingDraft);
+  const patched = OnboardingDraft as unknown as { findOneAndUpdate: typeof original };
+  patched.findOneAndUpdate = ((...args: Parameters<typeof original>) => {
+    patched.findOneAndUpdate = original;
+    return OnboardingDraft.updateOne({ _id: draft.id }, { $set: { title: 'Changed meanwhile', updatedAt: new Date(Date.now() + 5000) } }).then(() => original(...args));
+  }) as typeof original;
+  try {
+    await assert.rejects(() => drafts.sendDraft(manager(), draft.id), isServiceError(409, 'draft_changed'));
+  } finally {
+    patched.findOneAndUpdate = original;
+  }
+  const stored = await OnboardingDraft.findById(draft.id).lean();
+  assert.equal(stored?.status, 'draft');
+  assert.equal(await OnboardingAuth.countDocuments({ user: bob._id }), before);
+});
+
 test('a refused send keeps the draft a draft and returns the error', async () => {
   const draft = await drafts.createDraft(manager(), complete(rex));
   await assert.rejects(() => drafts.sendDraft(manager(), draft.id), isServiceError(502));

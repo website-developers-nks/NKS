@@ -213,7 +213,7 @@ export const getOnboardingProgressTool = defineTool({
 const AI_CANNOT_SEND =
   'You cannot send onboarding invites: you only prepare drafts. An admin opens each draft on the Register Onboarding page of the dashboard and sends it from the form there, one draft at a time, only once nothing is missing and there are no problems.';
 
-const DASHBOARD_EXTRAS = 'Custom questions and Google Sheet/Drive sync can be added by the admin when opening the draft in the dashboard';
+const DASHBOARD_EXTRAS = 'Session length (default 10:00), custom questions and Google Sheet/Drive sync can only be set by the admin when opening the draft in the dashboard';
 
 const draftStatusEnum = z.enum(['draft', 'sent']);
 

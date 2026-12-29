@@ -1408,6 +1408,11 @@
     }
 
     function handleDraftGone(result) {
+      if (result.status === 409 && result.data && result.data.reason === 'draft_changed') {
+        setFormStatus(registerOnboardingStatus, 'Someone changed this draft while it was being sent, so nothing was sent. Open it again from the list to send the latest version.', 'error');
+        loadDrafts();
+        return true;
+      }
       if (result.status !== 409 && result.status !== 404) return false;
       var message = result.status === 409
         ? 'This draft was already sent, so it can no longer be changed. The form has been cleared.'
