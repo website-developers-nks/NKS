@@ -20,6 +20,7 @@ import { McpToken } from '../../src/db/models/mcp-token.model';
 import { McpUsage } from '../../src/db/models/mcp-usage.model';
 import { McpConfirmation } from '../../src/db/models/mcp-confirmation.model';
 import { RateLimitHit } from '../../src/db/models/rate-limit-hit.model';
+import { AuditLog, AuditAction } from '../../src/db/models/audit-log.model';
 import { getMcpConfig } from '../../src/mcp/config';
 import { issueTokens } from '../../src/mcp/auth/provider';
 import { setMcpLogger } from '../../src/mcp/log';
@@ -228,6 +229,8 @@ test('the email tools are listed with send rules and the cancel tool asks the us
     assert.match(description, /confirmation_in_progress/);
     assert.match(description, /outcome_unknown/);
     assert.match(description, /list_sent_emails/);
+    assert.match(description, /reason timeout, call this same send tool again with the same confirmationToken/);
+    assert.match(description, /Never run the preview again after a timeout/);
   }
   assert.equal(tools.get('cancel_scheduled_email')?.annotations?.destructiveHint, true);
   assert.match(String(tools.get('cancel_scheduled_email')?.description), /ask the user first/i);
@@ -238,6 +241,30 @@ test('the email tools are listed with send rules and the cancel tool asks the us
   const visible = (await readOnly.listTools()).tools.map((tool) => tool.name);
   assert.ok(visible.includes('list_sent_emails'));
   assert.ok(!visible.includes('preview_email_to_user'));
+});
+
+test('a failed preview writes exactly one failure audit without body or argument values', async () => {
+  const client = await connect(emmaGrant);
+  const group = await makeGroup('Audit group', [ada]);
+  const cases: Array<[string, Record<string, unknown>, string]> = [
+    ['preview_email_to_user', { userId: String(ada._id), title: 'SecretTitle77', body: 'SecretBody77', sendAt: '2027-01-05T10:00:00' }, 'send_at_timezone'],
+    ['preview_group_email', { groupId: String(group._id), mode: 'separate', title: 'SecretTitle77', body: 'SecretBody77', onlyMembers: [String(cat._id)] }, 'not_members'],
+  ];
+  for (const [tool, args, reason] of cases) {
+    await AuditLog.deleteMany({});
+    const result = await call(client, tool, args);
+    assert.equal(result.isError, true);
+    assert.equal(reasonOf(result), reason);
+    const entries = await AuditLog.find({ action: AuditAction.AiToolCalled }).lean();
+    assert.equal(entries.length, 1, tool);
+    assert.equal(entries[0].meta?.tool, tool);
+    assert.equal(entries[0].meta?.outcome, 'failure');
+    assert.equal(entries[0].meta?.reason, reason);
+    const json = JSON.stringify(entries[0]);
+    assert.ok(!json.includes('SecretTitle77') && !json.includes('SecretBody77'), json);
+    assert.ok(!json.includes('2027-01-05'), json);
+    assert.deepEqual(Object.keys(entries[0].meta ?? {}).sort(), ['clientName', 'durationMs', 'grantId', 'outcome', 'reason', 'tool', 'via']);
+  }
 });
 
 test('list_email_templates returns the saved templates', async () => {

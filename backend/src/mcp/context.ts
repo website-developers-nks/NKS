@@ -14,6 +14,7 @@ export type McpContext = McpContextBase & {
   requestId: string;
   stats?: McpRequestStats;
   signal?: AbortSignal;
+  startedAt?: number;
 };
 
 export function buildContext(base: McpContextBase, req: Request): McpContext {

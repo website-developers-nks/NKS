@@ -131,6 +131,21 @@ test('a fast tool gets a signal that is never aborted', async () => {
   assert.equal(seen.aborted, false);
 });
 
+test('a tool gets the time its call started', async () => {
+  let startedAt: number | undefined;
+  const timed = tool('timed', {
+    handler: async (_input: unknown, ctx: McpContext) => {
+      startedAt = ctx.startedAt;
+      return { structured: { ok: true }, summary: 'ok' };
+    },
+  });
+  const { client } = await clientFor(context([]), [timed]);
+  const before = Date.now();
+  await client.callTool({ name: 'timed', arguments: {} });
+  assert.equal(typeof startedAt, 'number');
+  assert.ok(startedAt! >= before && startedAt! <= Date.now());
+});
+
 test('service errors map to tool errors and unknown errors are hidden', async () => {
   const failing = tool('failing', {
     handler: async () => {

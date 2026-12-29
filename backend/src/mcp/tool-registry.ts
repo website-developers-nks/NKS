@@ -121,7 +121,7 @@ async function runTool(def: ToolDef, input: unknown, ctx: McpContext, timeoutMs:
   try {
     if (!scopeAllowed(def, ctx)) throw new ServiceError(403, SCOPE_MESSAGE, 'insufficient_scope');
     if (!permissionAllowed(def, ctx)) throw new ServiceError(403, PERMISSION_MESSAGE, 'missing_permission');
-    const value = await withTimeout((signal) => def.handler(input, { ...ctx, signal }), timeoutMs);
+    const value = await withTimeout((signal) => def.handler(input, { ...ctx, signal, startedAt: started }), timeoutMs);
     result = value;
     const structured = def.output ? pickOutput(def.output, value.structured) : value.structured;
     response = { content: [{ type: 'text', text: value.summary }] };

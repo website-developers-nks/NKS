@@ -325,7 +325,7 @@ export const previewOnboardingInviteTool = defineTool({
     ...confirmationShape,
   },
   annotations: previewAnnotations,
-  audit: 'personal-data',
+  audit: 'always',
   handler: async (input: PreviewInviteInput, ctx: McpContext) => {
     const userId = await resolveUserId(input);
     const prepared = await onboardingToolDeps.prepareOnboardingInvite(ctx.actor, {
@@ -433,7 +433,7 @@ export const previewOnboardingReminderTool = defineTool({
     ...confirmationShape,
   },
   annotations: previewAnnotations,
-  audit: 'personal-data',
+  audit: 'always',
   handler: async (input: { onboardingId: string }, ctx: McpContext) => {
     const prepared = await onboardingToolDeps.prepareReminder(ctx.actor, input);
     const { confirmationToken, expiresAt } = await createConfirmation(ctx, 'send_onboarding_reminder', prepared);

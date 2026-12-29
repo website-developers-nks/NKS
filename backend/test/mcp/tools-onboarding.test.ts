@@ -248,6 +248,8 @@ test('the onboarding, notification and audit tools are listed with the right ann
     assert.match(description, /preview/i);
     assert.match(description, /confirmation_in_progress/);
     assert.match(description, /outcome_unknown/);
+    assert.match(description, /reason timeout, call this same send tool again with the same confirmationToken/);
+    assert.match(description, /Never run the preview again after a timeout/);
   }
   assert.equal(tools.get('list_onboardings')?.annotations?.readOnlyHint, true);
   assert.match(String(tools.get('list_onboardings')?.description), /IST/);
@@ -448,9 +450,25 @@ test('the 21st send in an hour is refused with send_quota and the token stays us
 test('reminder preview on a completed onboarding fails with the dashboard message', async () => {
   const done = await seedAuth(bob, { completed: true });
   const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
+  await AuditLog.deleteMany({});
   const result = await call(client, 'preview_onboarding_reminder', { onboardingId: String(done._id) });
   assert.equal(result.isError, true);
   assert.equal(text(result), 'That onboarding is already complete.');
+  const entries = await AuditLog.find({ action: AuditAction.AiToolCalled }).lean();
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].meta?.tool, 'preview_onboarding_reminder');
+  assert.equal(entries[0].meta?.outcome, 'failure');
+  assert.deepEqual(Object.keys(entries[0].meta ?? {}).sort(), ['clientName', 'durationMs', 'grantId', 'outcome', 'reason', 'tool', 'via']);
+
+  await AuditLog.deleteMany({});
+  const invite = await call(client, 'preview_onboarding_invite', inviteArgs(bob, { extraContent: 'SecretExtra55', expirationDate: '2020-01-01' }));
+  assert.equal(invite.isError, true);
+  const inviteEntries = await AuditLog.find({ action: AuditAction.AiToolCalled }).lean();
+  assert.equal(inviteEntries.length, 1);
+  assert.equal(inviteEntries[0].meta?.tool, 'preview_onboarding_invite');
+  assert.equal(inviteEntries[0].meta?.outcome, 'failure');
+  assert.ok(!JSON.stringify(inviteEntries[0]).includes('SecretExtra55'));
+  assert.ok(!JSON.stringify(inviteEntries[0]).includes('2020-01-01'));
 });
 
 test('a validation failure at send time keeps the token retryable and creates nothing', async () => {

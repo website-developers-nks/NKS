@@ -137,6 +137,7 @@ export function sendRules(checkWhere: string): string {
     'Calling again with the same token after a success returns the same result without sending again.',
     'If the result has reason confirmation_in_progress, the first attempt is still running: wait a few seconds and retry with the same token.',
     `If the result has reason outcome_unknown, do NOT run the preview again: tell the user it may have gone out and ask them to check ${checkWhere} first.`,
+    'If the result has reason timeout, call this same send tool again with the same confirmationToken: it returns the stored result, or confirmation_in_progress while the first attempt is still running. Never run the preview again after a timeout.',
     'If the result has reason confirmation_invalid, the token expired or was already used for something else: run the preview again.',
     'If the result has reason send_quota, the hourly limit of 20 AI sends is reached: the token stays valid until it expires, so try again later with the same token.',
   ].join(' ');

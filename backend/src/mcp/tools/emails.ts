@@ -591,7 +591,7 @@ export const previewEmailToUserTool = defineTool({
     ...confirmationShape,
   },
   annotations: PREVIEW_ANNOTATIONS,
-  audit: 'personal-data',
+  audit: 'always',
   handler: async (input: PreviewUserInput, ctx: McpContext) => {
     const userId = await resolveUserId(input);
     const prepared = await emailToolDeps.prepareUserEmail(ctx.actor, {
@@ -792,7 +792,7 @@ export const previewGroupEmailTool = defineTool({
     ...confirmationShape,
   },
   annotations: PREVIEW_ANNOTATIONS,
-  audit: 'personal-data',
+  audit: 'always',
   handler: async (input: PreviewGroupInput, ctx: McpContext) => {
     const memberCc = await resolveMemberCc(input.memberCc);
     const only = input.onlyMembers ? await resolveRefs(input.onlyMembers, 'member in onlyMembers') : undefined;
@@ -901,7 +901,7 @@ export const sendGroupEmailTool = defineTool({
         const sent = await emailToolDeps.executeGroupEmail(
           ctx.actor,
           prepared,
-          { ...sendMeta(ctx), startedAt: Date.now() },
+          { ...sendMeta(ctx), startedAt: ctx.startedAt ?? Date.now() },
           sendQuotaHook(ctx, markSent),
         );
         const out: Record<string, unknown> = {
