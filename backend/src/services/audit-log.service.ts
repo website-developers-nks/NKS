@@ -77,6 +77,7 @@ export interface AuditActor {
   userId?: Types.ObjectId | string;
   email?: string;
   label: string;
+  meta?: Record<string, unknown>;
 }
 
 export interface RecordAuditInput {
@@ -96,13 +97,19 @@ function clientIp(req: Request): string | undefined {
 }
 
 /** Build an actor descriptor from the authenticated admin on the request. */
-export function adminActor(admin: IUser): AuditActor {
+export function adminActor(
+  admin: IUser,
+  via?: { kind: 'mcp'; clientName: string; grantId: string },
+): AuditActor {
   const name = `${admin.firstName ?? ''} ${admin.lastName ?? ''}`.trim();
-  return {
+  const base = name || admin.email;
+  const actor: AuditActor = {
     userId: admin._id as Types.ObjectId,
     email: admin.email,
-    label: name || admin.email,
+    label: via ? `${base} (via ${via.clientName})` : base,
   };
+  if (via) actor.meta = { via: 'ai' };
+  return actor;
 }
 
 /** Pull the request's client IP and user-agent for audit context. */
@@ -132,7 +139,7 @@ export async function recordAudit(input: RecordAuditInput): Promise<void> {
       targetLabel: input.target?.label,
       ip: input.ip,
       userAgent: input.userAgent,
-      meta: input.meta,
+      meta: input.actor.meta || input.meta ? { ...input.actor.meta, ...input.meta } : undefined,
     });
   } catch (err) {
     console.error('[audit] persist failed', (err as Error).message);
