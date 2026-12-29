@@ -12,6 +12,7 @@ import {
   CONFIRMATION_INVALID_MESSAGE,
   CONFIRMATION_RETENTION_MS,
   OUTCOME_UNKNOWN_MESSAGE,
+  SettledFailure,
   canonicalJson,
   consumeConfirmation,
   createConfirmation,
@@ -223,6 +224,40 @@ test('if run fails after markSent the outcome is unknown, kept used, and never r
   assert.deepEqual(stored?.result, { status: 'unknown', error: 'smtp socket closed' });
   await rejectsWith(consumeConfirmation(ctx, 'send_email_to_user', confirmationToken, run), 'outcome_unknown', OUTCOME_UNKNOWN_MESSAGE);
   assert.equal(calls, 1);
+});
+
+test('a SettledFailure after markSent is stored and replayed without re-running', async () => {
+  const ctx = context(makeAdmin());
+  const { confirmationToken } = await createConfirmation(ctx, 'send_onboarding_invite', { userId: 'u1' });
+  let calls = 0;
+  const run = async (_p: unknown, markSent: () => Promise<void>) => {
+    calls += 1;
+    await markSent();
+    throw new SettledFailure(new ServiceError(502, 'Nothing was created.', 'invite_rolled_back'));
+  };
+  await rejectsWith(consumeConfirmation(ctx, 'send_onboarding_invite', confirmationToken, run), 'invite_rolled_back', 'Nothing was created.');
+  const stored = await McpConfirmation.findOne({}).lean();
+  assert.ok(stored?.usedAt);
+  assert.deepEqual(stored?.result, { status: 'settled_failure', httpStatus: 502, message: 'Nothing was created.', reason: 'invite_rolled_back' });
+  await assert.rejects(consumeConfirmation(ctx, 'send_onboarding_invite', confirmationToken, run), (err: unknown) => {
+    assert.ok(err instanceof ServiceError);
+    assert.equal(err.status, 502);
+    assert.equal(err.reason, 'invite_rolled_back');
+    return true;
+  });
+  assert.equal(calls, 1);
+});
+
+test('a SettledFailure before markSent releases the token and throws the inner error', async () => {
+  const ctx = context(makeAdmin());
+  const { confirmationToken } = await createConfirmation(ctx, 'send_onboarding_invite', { userId: 'u1' });
+  await rejectsWith(
+    consumeConfirmation(ctx, 'send_onboarding_invite', confirmationToken, async () => {
+      throw new SettledFailure(new ServiceError(400, 'No.', 'nope'));
+    }),
+    'nope',
+  );
+  assert.equal((await McpConfirmation.findOne({}).lean())?.usedAt, undefined);
 });
 
 test('an aborted call stops at markSent and leaves the token usable', async () => {

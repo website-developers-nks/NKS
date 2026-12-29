@@ -565,6 +565,16 @@ function viaContext(meta: SendMeta): { via?: 'ai'; mcpClientName?: string } {
   return meta.mcpClientName ? { via: 'ai', mcpClientName: meta.mcpClientName } : { via: 'ai' };
 }
 
+export class InviteNotSentError extends ServiceError {
+  readonly rolledBack: boolean;
+
+  constructor(rolledBack: boolean) {
+    super(502, 'The invite email could not be sent, so the onboarding was not created. Please try again.');
+    this.name = 'InviteNotSentError';
+    this.rolledBack = rolledBack;
+  }
+}
+
 export async function createInvitedOnboarding(
   actor: AdminActor,
   prepared: PreparedInvite,
@@ -639,7 +649,10 @@ export async function createInvitedOnboarding(
       },
     );
   } catch (sendErr) {
-    await OnboardingAuth.deleteOne({ _id: auth._id }).catch(() => undefined);
+    const rolledBack = await OnboardingAuth.deleteOne({ _id: auth._id }).then(
+      () => true,
+      () => false,
+    );
     await recordNotification({
       type: 'invite_failed',
       severity: 'error',
@@ -648,7 +661,7 @@ export async function createInvitedOnboarding(
       user: user._id as Types.ObjectId,
     });
     console.error('[admin/register-onboarding] invite send failed, rolled back', sendErr);
-    throw new ServiceError(502, 'The invite email could not be sent, so the onboarding was not created. Please try again.');
+    throw new InviteNotSentError(rolledBack);
   }
 
   await notifyOnboardingRegistered(auth._id as Types.ObjectId);

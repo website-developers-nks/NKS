@@ -248,6 +248,10 @@ test('the onboarding, notification and audit tools are listed with the right ann
     assert.match(description, /preview/i);
     assert.match(description, /confirmation_in_progress/);
     assert.match(description, /outcome_unknown/);
+    if (name === 'send_onboarding_invite') {
+      assert.match(description, /invite_rolled_back/);
+      assert.doesNotMatch(description, /if nothing is there/);
+    }
     assert.match(description, /reason timeout, call this same send tool again with the same confirmationToken/);
     assert.match(description, /Never run the preview again after a timeout/);
   }
@@ -492,7 +496,7 @@ test('a validation failure at send time keeps the token retryable and creates no
   assert.equal(await OnboardingAuth.countDocuments({ user: ghost._id }), 0);
 });
 
-test('an invite the mail server refuses is rolled back and reported as outcome_unknown', async () => {
+test('an invite the mail server refuses is rolled back and reported as invite_rolled_back, also on retry', async () => {
   await McpUsage.deleteMany({});
   const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
   const token = (await ok(client, 'preview_onboarding_invite', inviteArgs(rex))).confirmationToken;
@@ -501,18 +505,59 @@ test('an invite the mail server refuses is rolled back and reported as outcome_u
   const result = await call(client, 'send_onboarding_invite', { confirmationToken: token });
   await rememberKeys(rex._id);
   assert.equal(result.isError, true);
-  assert.equal(reasonOf(result), 'outcome_unknown');
+  assert.equal(reasonOf(result), 'invite_rolled_back');
+  assert.equal(text(result), 'The invite email could not be sent, so no onboarding was created. You can preview again.');
   assert.equal(await OnboardingAuth.countDocuments({ user: rex._id }), 0);
   assert.equal(await EmailLog.countDocuments({ type: 'onboarding-invite', user: rex._id, status: EmailLogStatus.Failed }), 1);
   const notice = await Notification.findOne({ type: 'invite_failed', user: rex._id }).lean();
   assert.ok(notice);
+  const record = await McpConfirmation.findOne({ tokenHash: sha256(token) }).lean();
+  assert.ok(record?.usedAt);
+  assert.ok(record?.result);
 
   const retry = await call(client, 'send_onboarding_invite', { confirmationToken: token });
   assert.equal(retry.isError, true);
-  assert.equal(reasonOf(retry), 'outcome_unknown');
+  assert.equal(reasonOf(retry), 'invite_rolled_back');
+  assert.equal(text(retry), text(result));
   await settle();
   assert.equal(mails.length, beforeMails);
   assert.equal(await EmailLog.countDocuments({ type: 'onboarding-invite', user: rex._id }), 1);
+
+  const fresh = await ok(client, 'preview_onboarding_invite', inviteArgs(rex));
+  assert.ok(fresh.confirmationToken);
+  assert.notEqual(fresh.confirmationToken, token);
+  const second = await call(client, 'send_onboarding_invite', { confirmationToken: fresh.confirmationToken });
+  assert.equal(reasonOf(second), 'invite_rolled_back');
+  assert.equal(await EmailLog.countDocuments({ type: 'onboarding-invite', user: rex._id }), 2);
+});
+
+test('the REST invite failure keeps its message and has no reason', async () => {
+  const { InviteNotSentError } = await import('../../src/services/admin/onboarding.service');
+  for (const rolledBack of [true, false]) {
+    const err = new InviteNotSentError(rolledBack);
+    assert.equal(err.status, 502);
+    assert.equal(err.reason, undefined);
+    assert.equal(err.extra, undefined);
+    assert.equal(err.message, 'The invite email could not be sent, so the onboarding was not created. Please try again.');
+  }
+});
+
+test('an invite whose rollback also fails stays outcome_unknown', async () => {
+  await McpUsage.deleteMany({});
+  const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
+  const token = (await ok(client, 'preview_onboarding_invite', inviteArgs(rex))).confirmationToken;
+  const original = OnboardingAuth.deleteOne;
+  (OnboardingAuth as unknown as { deleteOne: () => Promise<never> }).deleteOne = () => Promise.reject(new Error('db down'));
+  try {
+    const result = await call(client, 'send_onboarding_invite', { confirmationToken: token });
+    assert.equal(reasonOf(result), 'outcome_unknown');
+    const retry = await call(client, 'send_onboarding_invite', { confirmationToken: token });
+    assert.equal(reasonOf(retry), 'outcome_unknown');
+  } finally {
+    OnboardingAuth.deleteOne = original;
+    await rememberKeys(rex._id);
+    await OnboardingAuth.deleteMany({ user: rex._id });
+  }
 });
 
 test('list_notifications caps long messages and mark_notifications_read needs 1 to 100 ids', async () => {

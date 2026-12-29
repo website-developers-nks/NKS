@@ -28,6 +28,23 @@ interface UnknownOutcome {
   error: string;
 }
 
+interface SettledFailureOutcome {
+  status: 'settled_failure';
+  httpStatus: number;
+  message: string;
+  reason?: string;
+}
+
+export class SettledFailure extends Error {
+  readonly error: ServiceError;
+
+  constructor(error: ServiceError) {
+    super(error.message);
+    this.name = 'SettledFailure';
+    this.error = error;
+  }
+}
+
 function normalizeValue(value: unknown): unknown {
   if (value === null) return null;
   if (value instanceof Date) return value.toISOString();
@@ -117,8 +134,13 @@ function hasResult(record: { result?: unknown }): boolean {
   return record.result !== undefined && record.result !== null;
 }
 
+function isSettledFailure(result: unknown): result is SettledFailureOutcome {
+  return !!result && typeof result === 'object' && (result as { status?: unknown }).status === 'settled_failure';
+}
+
 function storedOutcome<R>(result: unknown): R {
   if (isUnknownOutcome(result)) throw outcomeUnknown();
+  if (isSettledFailure(result)) throw new ServiceError(result.httpStatus, result.message, result.reason);
   return result as R;
 }
 
@@ -196,12 +218,21 @@ export async function consumeConfirmation<T, R>(
   try {
     result = normalizePrepared((await run(claimed.input as T, markSent)) ?? ({} as R));
   } catch (err) {
+    const settled = err instanceof SettledFailure ? err.error : undefined;
     if (!sent) {
       await McpConfirmation.updateOne(mine, {
         $unset: { usedAt: 1, sentAt: 1 },
         $set: { expiresAt: claimed.claimableUntil ?? now },
       });
-      throw err;
+      throw settled ?? err;
+    }
+    if (settled) {
+      const failure: SettledFailureOutcome = { status: 'settled_failure', httpStatus: settled.status, message: settled.message };
+      if (settled.reason) failure.reason = settled.reason;
+      await McpConfirmation.updateOne(mine, { $set: { result: failure } }).catch((saveErr: Error) => {
+        mcpLog(`[mcp] could not store confirmation outcome ${saveErr.message}`, 'error');
+      });
+      throw settled;
     }
     const outcome: UnknownOutcome = { status: 'unknown', error: err instanceof Error ? err.message : String(err) };
     await McpConfirmation.updateOne(mine, { $set: { result: outcome } }).catch((saveErr: Error) => {

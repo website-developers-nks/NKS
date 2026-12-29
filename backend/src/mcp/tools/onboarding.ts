@@ -3,13 +3,15 @@ import { Permission } from '../../db/models/permission-group.model';
 import { Company, Department, EmploymentType, OfficeLocation } from '../../db/models/onboarding-auth.model';
 import { RenderedEmail } from '../../services/admin/emails.service';
 import * as onboardingService from '../../services/admin/onboarding.service';
+import { ServiceError } from '../../services/admin/actor';
 import {
+  InviteNotSentError,
   ONBOARDING_LINK_PLACEHOLDER,
   OnboardingListItem,
   PreparedInvite,
   PreparedReminder,
 } from '../../services/admin/onboarding.service';
-import { consumeConfirmation, createConfirmation } from '../confirmations';
+import { SettledFailure, consumeConfirmation, createConfirmation } from '../confirmations';
 import { McpContext } from '../context';
 import { consumeSendQuota } from '../limits';
 import { ToolDef, defineTool } from '../tool-registry';
@@ -33,6 +35,8 @@ import {
   toDateIST,
   userRef,
 } from './common';
+
+export const INVITE_ROLLED_BACK_MESSAGE = 'The invite email could not be sent, so no onboarding was created. You can preview again.';
 
 export const onboardingToolDeps = {
   listOnboardings: onboardingService.listOnboardings,
@@ -376,7 +380,7 @@ export const sendOnboardingInviteTool = defineTool({
   description: [
     'Send the onboarding invite prepared by preview_onboarding_invite: creates the onboarding with a new personal link and emails it to the person.',
     SEND_RULES,
-    'If the mail server refuses the invite, no onboarding is kept and the result is outcome_unknown: the user should check the onboardings list, and if nothing is there, run the preview again.',
+    'If the result has reason invite_rolled_back, the mail server refused the invite and no onboarding was created: nothing went out, so tell the user and run preview_onboarding_invite again if they want to retry (retrying with the same token only repeats this result).',
     'Returns the new onboarding id.',
   ].join(' '),
   scope: 'admin.write',
@@ -397,12 +401,20 @@ export const sendOnboardingInviteTool = defineTool({
       'send_onboarding_invite',
       input.confirmationToken,
       async (prepared: PreparedInvite, markSent) => {
-        const sent = await onboardingToolDeps.executeOnboardingInvite(ctx.actor, prepared, sendMeta(ctx), {
-          beforeIrreversible: async () => {
-            await onboardingToolDeps.consumeSendQuota(String(ctx.admin._id));
-            await markSent();
-          },
-        });
+        let sent;
+        try {
+          sent = await onboardingToolDeps.executeOnboardingInvite(ctx.actor, prepared, sendMeta(ctx), {
+            beforeIrreversible: async () => {
+              await onboardingToolDeps.consumeSendQuota(String(ctx.admin._id));
+              await markSent();
+            },
+          });
+        } catch (err) {
+          if (err instanceof InviteNotSentError && err.rolledBack) {
+            throw new SettledFailure(new ServiceError(502, INVITE_ROLLED_BACK_MESSAGE, 'invite_rolled_back'));
+          }
+          throw err;
+        }
         return { onboardingId: sent.onboardingId, sent: sent.sent, recipient: prepared.recipient };
       },
     );
