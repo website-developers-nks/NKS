@@ -248,7 +248,7 @@ export class McpOAuthProvider implements OAuthServerProvider {
     if (!code || code.clientId !== client.client_id || code.expiresAt.getTime() <= now.getTime()) {
       throw new InvalidGrantError('Invalid or expired authorization code');
     }
-    if (redirectUri !== undefined && redirectUri !== code.redirectUri) {
+    if (redirectUri === undefined || redirectUri !== code.redirectUri) {
       throw new InvalidGrantError('redirect_uri does not match the authorization request');
     }
     if (!resourceMatches(resource, config) || !resourceMatches(code.resource, config)) {
@@ -295,17 +295,16 @@ export class McpOAuthProvider implements OAuthServerProvider {
     const record = await McpToken.findOne({ hash: sha256(refreshToken), kind: 'refresh' });
     if (!record || record.clientId !== client.client_id) throw new InvalidGrantError('Invalid refresh token');
     if (record.revokedAt) throw new InvalidGrantError('Refresh token has been revoked');
-    if (record.rotatedAt) return this.replayOrRevoke(record, refreshToken, client, now);
+    if (record.rotatedAt) {
+      await this.assertRefreshAllowed(record);
+      return this.replayOrRevoke(record, refreshToken, client, now);
+    }
     if (record.expiresAt.getTime() <= now.getTime()) throw new InvalidGrantError('Refresh token has expired');
     if (!resourceMatches(record.resource, config)) {
       throw new InvalidGrantError('Refresh token was issued for a different resource');
     }
 
-    const grant = await McpGrant.findById(record.grant);
-    if (!grant || grant.revokedAt) throw new InvalidGrantError('This AI connection is no longer active');
-    if (!(await loadActiveAdmin(record.admin))) {
-      throw new InvalidGrantError('This account can no longer use the AI connector');
-    }
+    const grant = await this.assertRefreshAllowed(record);
 
     const allowed = intersectScopes(record.scopes, grant.scopes);
     let issueScopes = allowed;
@@ -340,6 +339,15 @@ export class McpOAuthProvider implements OAuthServerProvider {
     return issued.tokens;
   }
 
+  private async assertRefreshAllowed(record: IMcpToken): Promise<IMcpGrant> {
+    const grant = await McpGrant.findById(record.grant);
+    if (!grant || grant.revokedAt) throw new InvalidGrantError('This AI connection is no longer active');
+    if (!(await loadActiveAdmin(record.admin))) {
+      throw new InvalidGrantError('This account can no longer use the AI connector');
+    }
+    return grant;
+  }
+
   private async replayOrRevoke(
     record: IMcpToken,
     refreshToken: string,
@@ -351,7 +359,11 @@ export class McpOAuthProvider implements OAuthServerProvider {
       if (opened) return JSON.parse(opened) as OAuthTokens;
     }
     await revokeFamily(record.familyId, now);
-    await auditTokenReuse(record, client);
+    try {
+      await auditTokenReuse(record, client);
+    } catch (err) {
+      console.error('[mcp] token reuse audit failed', (err as Error).message);
+    }
     throw new InvalidGrantError('Refresh token has already been used');
   }
 

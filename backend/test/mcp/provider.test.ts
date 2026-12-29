@@ -6,6 +6,7 @@ import {
   InvalidGrantError,
   InvalidRequestError,
   InvalidScopeError,
+  InvalidTargetError,
   InvalidTokenError,
 } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { OAuthClientInformationFull } from '@modelcontextprotocol/sdk/shared/auth.js';
@@ -194,6 +195,7 @@ test('authorize rejects unknown scopes and a foreign resource', async () => {
       { codeChallenge: CHALLENGE, redirectUri: REDIRECT, scopes: [], resource: new URL('https://other.example/api/mcp') },
       res,
     ),
+    isError(InvalidTargetError),
   );
 });
 
@@ -224,6 +226,12 @@ test('code exchange rejects a wrong redirect_uri', async () => {
   await assert.rejects(provider.exchangeAuthorizationCode(client, code, undefined, REDIRECT), isError(InvalidGrantError));
 });
 
+test('code exchange requires redirect_uri', async () => {
+  const code = await newCode();
+  await assert.rejects(provider.exchangeAuthorizationCode(client, code), isError(InvalidGrantError));
+  await assert.rejects(provider.exchangeAuthorizationCode(client, code, undefined, REDIRECT), isError(InvalidGrantError));
+});
+
 test('code exchange rejects another client', async () => {
   const code = await newCode();
   await assert.rejects(provider.challengeForAuthorizationCode(otherClient, code), isError(InvalidGrantError));
@@ -241,6 +249,7 @@ test('code exchange rejects a resource mismatch', async () => {
   const code = await newCode();
   await assert.rejects(
     provider.exchangeAuthorizationCode(client, code, undefined, REDIRECT, new URL('https://other.example/api/mcp')),
+    isError(InvalidTargetError),
   );
   await assert.rejects(provider.exchangeAuthorizationCode(client, code, undefined, REDIRECT), isError(InvalidGrantError));
 });
@@ -308,6 +317,25 @@ test('reuse of a rotated refresh token after 31 seconds revokes the family and a
   assert.equal((audit.meta as Record<string, unknown>).clientId, client.client_id);
 });
 
+test('a grace replay is refused once the grant is revoked or the admin loses access', async () => {
+  const first = await issueTokens(grant, ['admin.read'], undefined, { now, config });
+  await provider.exchangeRefreshToken(client, first.refresh_token!);
+  await McpGrant.updateOne({ _id: grant._id }, { revokedAt: clock });
+  await assert.rejects(provider.exchangeRefreshToken(client, first.refresh_token!), isError(InvalidGrantError));
+  await McpGrant.updateOne({ _id: grant._id }, { $unset: { revokedAt: 1 } });
+
+  const second = await issueTokens(grant, ['admin.read'], undefined, { now, config });
+  await provider.exchangeRefreshToken(client, second.refresh_token!);
+  await PermissionGroup.updateOne({ _id: groupId }, { permissions: [Permission.ManageUsers] });
+  await assert.rejects(provider.exchangeRefreshToken(client, second.refresh_token!), isError(InvalidGrantError));
+
+  const familyIds = await McpToken.distinct('familyId', {
+    hash: { $in: [sha256(first.refresh_token!), sha256(second.refresh_token!)] },
+  });
+  assert.equal(await McpToken.countDocuments({ familyId: { $in: familyIds }, revokedAt: { $exists: true } }), 0);
+  assert.equal(await AuditLog.countDocuments({ action: AuditAction.AiTokenReuseDetected, 'meta.familyId': { $in: familyIds } }), 0);
+});
+
 test('refresh rejects other clients, unknown tokens, expired tokens and wider scopes', async () => {
   const first = await issueTokens(grant, ['admin.read'], undefined, { now, config });
   await assert.rejects(provider.exchangeRefreshToken(otherClient, first.refresh_token!), isError(InvalidGrantError));
@@ -316,6 +344,7 @@ test('refresh rejects other clients, unknown tokens, expired tokens and wider sc
   await assert.rejects(provider.exchangeRefreshToken(client, first.access_token), isError(InvalidGrantError));
   await assert.rejects(
     provider.exchangeRefreshToken(client, first.refresh_token!, undefined, new URL('https://other.example/api/mcp')),
+    isError(InvalidTargetError),
   );
   const fresh = await provider.exchangeRefreshToken(client, first.refresh_token!);
   advance(30 * 24 * 3600 + 1);
