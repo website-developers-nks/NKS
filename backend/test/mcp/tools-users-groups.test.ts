@@ -32,6 +32,16 @@ const WRITE_TOOLS = [
   'set_group_fields',
   'set_member_values',
 ];
+const EMAIL_READ_TOOLS = ['list_email_templates', 'list_conversations', 'list_sent_emails', 'get_sent_email'];
+const EMAIL_WRITE_TOOLS = [
+  'preview_email_to_user',
+  'send_email_to_user',
+  'preview_group_email',
+  'send_group_email',
+  'cancel_scheduled_email',
+  'enable_replies',
+];
+const ALL_READ_TOOLS = [...READ_TOOLS, ...EMAIL_READ_TOOLS];
 
 let stopDb: () => Promise<void>;
 let server: Server;
@@ -137,7 +147,7 @@ after(async () => {
 test('whoami on a read-only grant lists permission labels and only read tools', async () => {
   const client = await connect(adaGrant, ['admin.read']);
   const listed = (await client.listTools()).tools.map((tool) => tool.name).sort();
-  assert.deepEqual(listed, [...READ_TOOLS].sort());
+  assert.deepEqual(listed, [...ALL_READ_TOOLS].sort());
 
   const me = await ok(client, 'whoami');
   assert.deepEqual(me.admin, { id: String(ada._id), name: 'Ada Admin', email: 'ada@x.com' });
@@ -147,9 +157,9 @@ test('whoami on a read-only grant lists permission labels and only read tools', 
   assert.deepEqual(me.scopes, ['admin.read']);
   assert.equal(me.client, 'Claude');
   const available = me.tools.available.map((t: { name: string }) => t.name).sort();
-  assert.deepEqual(available, [...READ_TOOLS].sort());
+  assert.deepEqual(available, [...ALL_READ_TOOLS].sort());
   const unavailable = new Map(me.tools.unavailable.map((t: { name: string; reason: string }) => [t.name, t.reason]));
-  for (const name of WRITE_TOOLS) assert.match(String(unavailable.get(name)), /admin\.write/);
+  for (const name of [...WRITE_TOOLS, ...EMAIL_WRITE_TOOLS]) assert.match(String(unavailable.get(name)), /admin\.write/);
   assert.ok(!JSON.stringify(me).includes('dash-key-ada'));
 });
 
@@ -167,7 +177,7 @@ test('whoami explains missing permissions for an admin without user permissions'
 test('tool annotations follow the spec', async () => {
   const client = await connect(adaGrant, ['admin.read', 'admin.write']);
   const tools = new Map((await client.listTools()).tools.map((tool) => [tool.name, tool]));
-  assert.deepEqual([...tools.keys()].sort(), [...READ_TOOLS, ...WRITE_TOOLS].sort());
+  assert.deepEqual([...tools.keys()].sort(), [...ALL_READ_TOOLS, ...WRITE_TOOLS, ...EMAIL_WRITE_TOOLS].sort());
   assert.deepEqual(tools.get('create_user')?.annotations, {
     readOnlyHint: false,
     destructiveHint: false,
@@ -176,7 +186,7 @@ test('tool annotations follow the spec', async () => {
   });
   assert.equal(tools.get('remove_group_member')?.annotations?.destructiveHint, true);
   assert.equal(tools.get('set_group_fields')?.annotations?.destructiveHint, true);
-  for (const name of READ_TOOLS) assert.equal(tools.get(name)?.annotations?.readOnlyHint, true);
+  for (const name of ALL_READ_TOOLS) assert.equal(tools.get(name)?.annotations?.readOnlyHint, true);
   for (const tool of tools.values()) {
     assert.ok(tool.description && tool.description.length > 80, `${tool.name} description`);
     assert.ok(tool.outputSchema, `${tool.name} outputSchema`);

@@ -4,6 +4,7 @@ import { version } from '../../package.json';
 import { McpContext } from './context';
 import { ToolDef, registerTools } from './tool-registry';
 import { buildToolCatalog } from './tools';
+import { registerPrompts } from './prompts';
 
 export const SERVER_NAME = 'nks-admin';
 export const SERVER_TITLE = 'NK Securities Admin';
@@ -43,5 +44,6 @@ export function createMcpServer(ctx: McpContext, defs: ToolDef[] = toolDefinitio
   );
   const registered = registerTools(server, ctx, defs);
   if (!registered.length) installEmptyToolHandlers(server);
+  registerPrompts(server, registered);
   return server;
 }

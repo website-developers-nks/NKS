@@ -39,6 +39,7 @@ import { parseSendAt, SEND_AT_PAST_TOLERANCE_MS } from '../../lib/send-at';
 import { AdminActor, ServiceError, assertPermission } from './actor';
 import { groupFieldValues } from './groups.service';
 import { findTemplate } from './templates.service';
+import { afterCursorFilter, decodeCursor, encodeCursor } from './pagination';
 
 export const MAX_BULK_EMAIL_RECIPIENTS = 300;
 
@@ -57,6 +58,10 @@ export interface SendMeta {
   via?: 'ai';
   mcpClientName?: string;
   startedAt?: number;
+}
+
+export interface EmailSendHooks {
+  beforeIrreversible?: () => Promise<void>;
 }
 
 export interface EmailContentInput {
@@ -312,6 +317,7 @@ export async function executeUserEmail(
   actor: AdminActor,
   prepared: PreparedUserEmail,
   meta: SendMeta = {},
+  hooks: EmailSendHooks = {},
 ): Promise<UserEmailResult> {
   assertPermission(actor, Permission.EmailUsers);
   const email = prepared.email;
@@ -339,6 +345,8 @@ export async function executeUserEmail(
   }
 
   const when = scheduledFor(email.scheduledAt);
+
+  await hooks.beforeIrreversible?.();
 
   const record = await createScheduledEmail({
     userId: user._id as Types.ObjectId,
@@ -691,6 +699,8 @@ export interface PreparedGroupEmail {
   };
   attachmentIds: string[];
   replyToId?: string;
+  onlyMembers?: boolean;
+  skippedMembers?: string[];
   combinedThread?: PreparedThread;
   threaded?: number;
   unthreaded?: number;
@@ -758,6 +768,8 @@ export async function prepareGroupEmail(actor: AdminActor, input: GroupEmailInpu
     .collation({ locale: 'en' })
     .lean();
   const members = only ? allMembers.filter((member) => only.has(String(member._id))) : allMembers;
+  const found = new Set(allMembers.map((member) => String(member._id)));
+  const skippedMembers = only ? [...only].filter((memberId) => !found.has(memberId)) : [];
 
   if (!members.length) throw new ServiceError(400, 'This group has no members yet.');
 
@@ -803,6 +815,8 @@ export async function prepareGroupEmail(actor: AdminActor, input: GroupEmailInpu
     },
     attachmentIds: files.common.map(String),
     replyToId: reply ? replyToId : undefined,
+    onlyMembers: only ? true : undefined,
+    skippedMembers: only ? skippedMembers : undefined,
   };
 
   if (mode === 'separate') {
@@ -913,6 +927,7 @@ export async function executeGroupEmail(
   actor: AdminActor,
   prepared: PreparedGroupEmail,
   meta: SendMeta = {},
+  hooks: EmailSendHooks = {},
 ): Promise<GroupEmailResult> {
   assertPermission(actor, Permission.EmailUsers);
   const startedAt = meta.startedAt ?? Date.now();
@@ -933,6 +948,22 @@ export async function executeGroupEmail(
       { removed: names },
     );
   }
+  if (!prepared.onlyMembers) {
+    const planned = new Set(ids);
+    const newcomers = await User.find(
+      { _id: { $in: [...memberSet].filter((memberId) => !planned.has(memberId) && Types.ObjectId.isValid(memberId)) } },
+      { firstName: 1, lastName: 1, email: 1 },
+    ).lean();
+    if (newcomers.length) {
+      const names = newcomers.map((user) => personName(user, String(user._id)));
+      throw new ServiceError(
+        409,
+        `Some people joined this group after the preview: ${names.join(', ')}. Preview the email again to get an up-to-date list.`,
+        'recipients_changed',
+        { added: names },
+      );
+    }
+  }
 
   const groupId = new Types.ObjectId(prepared.groupId);
   if (prepared.replyToId && !(await findGroupReplyParent(groupId, prepared.replyToId))) {
@@ -944,6 +975,8 @@ export async function executeGroupEmail(
   const when = scheduledFor(compose.scheduledAt);
   const attachments = prepared.attachmentIds.map((attachmentId) => new Types.ObjectId(attachmentId));
   const via = viaFields(meta);
+
+  await hooks.beforeIrreversible?.();
 
   if (prepared.mode === 'separate') {
     const users: Recipient[] = prepared.delivery.map((entry) => ({
@@ -1281,51 +1314,57 @@ export async function cancelBatch(actor: AdminActor, batchId: string) {
   return { batchId, total, cancelled: updated.modifiedCount, stillSending: remaining };
 }
 
+function groupHistoryStage() {
+  return {
+    $group: {
+      _id: { $ifNull: ['$batchId', '$_id'] },
+      separate: { $max: { $cond: [{ $ifNull: ['$batchId', false] }, true, false] } },
+      title: { $first: { $ifNull: ['$batchTitle', '$title'] } },
+      addressing: { $first: '$addressing' },
+      recipientCount: { $sum: { $cond: [{ $isArray: '$recipients' }, { $size: '$recipients' }, 1] } },
+      emails: { $sum: 1 },
+      sent: { $sum: { $cond: [{ $eq: ['$status', ScheduledEmailStatus.Sent] }, 1, 0] } },
+      pending: { $sum: { $cond: [{ $eq: ['$status', ScheduledEmailStatus.Pending] }, 1, 0] } },
+      failed: { $sum: { $cond: [{ $eq: ['$status', ScheduledEmailStatus.Failed] }, 1, 0] } },
+      cancelled: { $sum: { $cond: [{ $eq: ['$status', ScheduledEmailStatus.Cancelled] }, 1, 0] } },
+      scheduledAt: { $min: '$scheduledAt' },
+      lastSentAt: { $max: '$sentAt' },
+      createdAt: { $min: '$createdAt' },
+      createdBy: { $first: '$createdBy' },
+      lastError: { $max: '$lastError' },
+      replyable: {
+        $max: {
+          $cond: [
+            { $and: [{ $eq: ['$status', ScheduledEmailStatus.Sent] }, { $ifNull: ['$messageId', false] }] },
+            true,
+            false,
+          ],
+        },
+      },
+      isReply: { $max: { $cond: [{ $ifNull: ['$replyTo', false] }, true, false] } },
+      missingThread: {
+        $sum: {
+          $cond: [
+            { $and: [{ $eq: ['$status', ScheduledEmailStatus.Sent] }, { $not: [{ $ifNull: ['$messageId', false] }] }] },
+            1,
+            0,
+          ],
+        },
+      },
+      attachmentCount: { $max: { $size: { $ifNull: ['$attachments', []] } } },
+      createdVia: { $first: '$createdVia' },
+      mcpClientName: { $first: '$mcpClientName' },
+    },
+  };
+}
+
 export async function listEmailsForGroup(actor: AdminActor, groupId: string) {
   assertPermission(actor, Permission.EmailUsers);
   if (!Types.ObjectId.isValid(groupId)) throw new ServiceError(400, 'Invalid group id.');
 
   const rows = await ScheduledEmail.aggregate([
     { $match: { userGroup: new Types.ObjectId(groupId) } },
-    {
-      $group: {
-        _id: { $ifNull: ['$batchId', '$_id'] },
-        separate: { $max: { $cond: [{ $ifNull: ['$batchId', false] }, true, false] } },
-        title: { $first: { $ifNull: ['$batchTitle', '$title'] } },
-        addressing: { $first: '$addressing' },
-        recipientCount: { $sum: { $cond: [{ $isArray: '$recipients' }, { $size: '$recipients' }, 1] } },
-        emails: { $sum: 1 },
-        sent: { $sum: { $cond: [{ $eq: ['$status', ScheduledEmailStatus.Sent] }, 1, 0] } },
-        pending: { $sum: { $cond: [{ $eq: ['$status', ScheduledEmailStatus.Pending] }, 1, 0] } },
-        failed: { $sum: { $cond: [{ $eq: ['$status', ScheduledEmailStatus.Failed] }, 1, 0] } },
-        cancelled: { $sum: { $cond: [{ $eq: ['$status', ScheduledEmailStatus.Cancelled] }, 1, 0] } },
-        scheduledAt: { $min: '$scheduledAt' },
-        lastSentAt: { $max: '$sentAt' },
-        createdAt: { $min: '$createdAt' },
-        createdBy: { $first: '$createdBy' },
-        lastError: { $max: '$lastError' },
-        replyable: {
-          $max: {
-            $cond: [
-              { $and: [{ $eq: ['$status', ScheduledEmailStatus.Sent] }, { $ifNull: ['$messageId', false] }] },
-              true,
-              false,
-            ],
-          },
-        },
-        isReply: { $max: { $cond: [{ $ifNull: ['$replyTo', false] }, true, false] } },
-        missingThread: {
-          $sum: {
-            $cond: [
-              { $and: [{ $eq: ['$status', ScheduledEmailStatus.Sent] }, { $not: [{ $ifNull: ['$messageId', false] }] }] },
-              1,
-              0,
-            ],
-          },
-        },
-        attachmentCount: { $max: { $size: { $ifNull: ['$attachments', []] } } },
-      },
-    },
+    groupHistoryStage(),
     { $sort: { createdAt: -1 } },
     { $limit: 50 },
   ]);
@@ -1402,4 +1441,203 @@ export async function cancelForGroup(actor: AdminActor, groupId: string, emailId
   }
 
   return { id: emailId, cancelled: true };
+}
+
+export type HistoryStatus = 'scheduled' | 'sent' | 'failed' | 'cancelled';
+
+export interface HistoryPageInput {
+  status?: HistoryStatus;
+  limit?: number;
+  cursor?: string;
+}
+
+const HISTORY_STATUS: Record<HistoryStatus, ScheduledEmailStatus> = {
+  scheduled: ScheduledEmailStatus.Pending,
+  sent: ScheduledEmailStatus.Sent,
+  failed: ScheduledEmailStatus.Failed,
+  cancelled: ScheduledEmailStatus.Cancelled,
+};
+
+function historyStatus(status: ScheduledEmailStatus): HistoryStatus {
+  return status === ScheduledEmailStatus.Pending ? 'scheduled' : (status as HistoryStatus);
+}
+
+function pageLimit(limit: number | undefined): number {
+  const value = Math.floor(Number(limit ?? 25));
+  if (!Number.isFinite(value) || value < 1) return 25;
+  return Math.min(value, 100);
+}
+
+export interface UserHistoryItem {
+  id: string;
+  subject: string;
+  status: HistoryStatus;
+  scheduledAt: Date;
+  sentAt: Date | null;
+  cancelledAt: Date | null;
+  createdAt: Date;
+  combined: boolean;
+  recipientCount: number;
+  ccCount: number;
+  bccCount: number;
+  batchId: string | null;
+  groupId: string | null;
+  isReply: boolean;
+  attachmentCount: number;
+  replyable: boolean;
+  missingThread: boolean;
+  via: 'ai' | 'dashboard';
+  mcpClientName: string | null;
+  lastError: string | null;
+}
+
+export async function pageEmailsForUser(
+  actor: AdminActor,
+  userId: string,
+  input: HistoryPageInput = {},
+): Promise<{ items: UserHistoryItem[]; total: number; nextCursor?: string }> {
+  assertPermission(actor, Permission.EmailUsers);
+  if (!Types.ObjectId.isValid(userId)) throw new ServiceError(400, 'Invalid user id.');
+  const limit = pageLimit(input.limit);
+  const and: Record<string, unknown>[] = [{ $or: [{ user: userId }, { recipients: userId }] }];
+  if (input.status) and.push({ status: HISTORY_STATUS[input.status] });
+  const filter = { $and: and };
+  const pageFilter = input.cursor ? { $and: [...and, afterCursorFilter(decodeCursor(input.cursor))] } : filter;
+
+  const [rows, total] = await Promise.all([
+    ScheduledEmail.find(pageFilter).sort({ createdAt: -1, _id: -1 }).limit(limit + 1).lean(),
+    ScheduledEmail.countDocuments(filter),
+  ]);
+  const page = rows.slice(0, limit);
+  const last = page[page.length - 1];
+
+  return {
+    items: page.map((email) => ({
+      id: String(email._id),
+      subject: email.subject || email.title,
+      status: historyStatus(email.status),
+      scheduledAt: email.scheduledAt,
+      sentAt: email.sentAt ?? null,
+      cancelledAt: email.cancelledAt ?? null,
+      createdAt: email.createdAt,
+      combined: Array.isArray(email.recipients),
+      recipientCount: Array.isArray(email.recipients) ? email.recipients.length : 1,
+      ccCount: email.cc?.length ?? 0,
+      bccCount: email.bcc?.length ?? 0,
+      batchId: email.batchId ? String(email.batchId) : null,
+      groupId: email.userGroup ? String(email.userGroup) : null,
+      isReply: !!email.replyTo,
+      attachmentCount: email.attachments?.length ?? 0,
+      replyable: email.status === ScheduledEmailStatus.Sent && !!email.messageId,
+      missingThread: email.status === ScheduledEmailStatus.Sent && !email.messageId,
+      via: email.createdVia === 'ai' ? 'ai' : 'dashboard',
+      mcpClientName: email.mcpClientName ?? null,
+      lastError: email.lastError ?? null,
+    })),
+    total,
+    nextCursor: rows.length > limit && last ? encodeCursor({ createdAt: last.createdAt, id: String(last._id) }) : undefined,
+  };
+}
+
+export interface GroupHistoryItem {
+  id: string;
+  kind: 'separate' | 'combined';
+  subject: string;
+  status: HistoryStatus;
+  addressing: string | null;
+  recipients: number;
+  emails: number;
+  sent: number;
+  pending: number;
+  failed: number;
+  cancelled: number;
+  scheduledAt: Date | null;
+  lastSentAt: Date | null;
+  createdAt: Date;
+  sentBy: string | null;
+  replyable: boolean;
+  isReply: boolean;
+  missingThread: number;
+  attachmentCount: number;
+  via: 'ai' | 'dashboard';
+  mcpClientName: string | null;
+  lastError: string | null;
+}
+
+function groupEntryStatus(row: { pending: number; sent: number; failed: number }): HistoryStatus {
+  if (row.pending > 0) return 'scheduled';
+  if (row.sent > 0) return 'sent';
+  if (row.failed > 0) return 'failed';
+  return 'cancelled';
+}
+
+export async function pageEmailsForGroup(
+  actor: AdminActor,
+  groupId: string,
+  input: HistoryPageInput = {},
+): Promise<{ items: GroupHistoryItem[]; total: number; nextCursor?: string }> {
+  assertPermission(actor, Permission.EmailUsers);
+  if (!Types.ObjectId.isValid(groupId)) throw new ServiceError(400, 'Invalid group id.');
+  const limit = pageLimit(input.limit);
+  const statusField = input.status ? ({ scheduled: 'pending', sent: 'sent', failed: 'failed', cancelled: 'cancelled' } as const)[input.status] : undefined;
+  const statusMatch = statusField ? [{ $match: { [statusField]: { $gt: 0 } } }] : [];
+  const cursorMatch = input.cursor ? [{ $match: afterCursorFilter(decodeCursor(input.cursor)) }] : [];
+
+  const [result] = await ScheduledEmail.aggregate([
+    { $match: { userGroup: new Types.ObjectId(groupId) } },
+    groupHistoryStage(),
+    ...statusMatch,
+    {
+      $facet: {
+        total: [{ $count: 'count' }],
+        page: [...cursorMatch, { $sort: { createdAt: -1, _id: -1 } }, { $limit: limit + 1 }],
+      },
+    },
+  ]);
+  const rows: Array<Record<string, any>> = result?.page ?? [];
+  const total: number = result?.total?.[0]?.count ?? 0;
+  const page = rows.slice(0, limit);
+  const last = page[page.length - 1];
+
+  const creatorIds = [...new Set(page.map((row) => row.createdBy && String(row.createdBy)).filter(Boolean))];
+  const creators = await User.find({ _id: { $in: creatorIds } }, { firstName: 1, lastName: 1 }).lean();
+  const creatorNames = new Map(creators.map((user) => [String(user._id), `${user.firstName} ${user.lastName}`.trim()]));
+
+  return {
+    items: page.map((row) => ({
+      id: String(row._id),
+      kind: row.separate ? 'separate' : 'combined',
+      subject: row.title,
+      status: groupEntryStatus(row as { pending: number; sent: number; failed: number }),
+      addressing: row.addressing ?? null,
+      recipients: row.recipientCount,
+      emails: row.emails,
+      sent: row.sent,
+      pending: row.pending,
+      failed: row.failed,
+      cancelled: row.cancelled,
+      scheduledAt: row.scheduledAt ?? null,
+      lastSentAt: row.lastSentAt ?? null,
+      createdAt: row.createdAt,
+      sentBy: row.createdBy ? creatorNames.get(String(row.createdBy)) ?? null : null,
+      replyable: !!row.replyable,
+      isReply: !!row.isReply,
+      missingThread: row.missingThread ?? 0,
+      attachmentCount: row.attachmentCount ?? 0,
+      via: row.createdVia === 'ai' ? 'ai' : 'dashboard',
+      mcpClientName: row.mcpClientName ?? null,
+      lastError: row.lastError ?? null,
+    })),
+    total,
+    nextCursor: rows.length > limit && last ? encodeCursor({ createdAt: last.createdAt, id: String(last._id) }) : undefined,
+  };
+}
+
+export async function getEmailForGroup(actor: AdminActor, groupId: string, emailId: string) {
+  assertPermission(actor, Permission.EmailUsers);
+  assertObjectId(groupId, emailId);
+  const email = await ScheduledEmail.findOne({ _id: emailId, userGroup: groupId }, { user: 1, recipients: 1 }).lean();
+  const owner = email?.user ?? email?.recipients?.[0];
+  if (!email || !owner) throw new ServiceError(404, 'Email not found.');
+  return getEmailForUser(actor, String(owner), emailId);
 }

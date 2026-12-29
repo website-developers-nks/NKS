@@ -1,9 +1,7 @@
 import { z } from 'zod';
 import { Permission } from '../../db/models/permission-group.model';
-import { User } from '../../db/models/user.model';
 import { Company, Department, EmploymentType, OfficeLocation } from '../../db/models/onboarding-auth.model';
-import { ServiceError } from '../../services/admin/actor';
-import { RenderedEmail, SendMeta } from '../../services/admin/emails.service';
+import { RenderedEmail } from '../../services/admin/emails.service';
 import * as onboardingService from '../../services/admin/onboarding.service';
 import {
   ONBOARDING_LINK_PLACEHOLDER,
@@ -16,8 +14,14 @@ import { McpContext } from '../context';
 import { consumeSendQuota } from '../limits';
 import { ToolDef, defineTool } from '../tool-registry';
 import {
+  CONFIRM_LINE,
   DATE_FILTER,
+  PREVIEW_ANNOTATIONS,
   READ_ONLY,
+  SEND_ANNOTATIONS,
+  confirmationShape,
+  sendMeta,
+  sendRules,
   cursor,
   dateFilter,
   dateIST,
@@ -25,6 +29,7 @@ import {
   maybeDateIST,
   moreHint,
   objectId,
+  resolveUserId,
   toDateIST,
   userRef,
 } from './common';
@@ -38,8 +43,6 @@ export const onboardingToolDeps = {
   executeReminder: onboardingService.executeReminder,
   consumeSendQuota,
 };
-
-export const CONFIRM_LINE = 'Show this preview to the user and send only after they confirm.';
 
 const LIST_PERMISSIONS = [Permission.ViewOnboardingList, Permission.ViewOnboardingResults, Permission.ManageOnboardings];
 const PROGRESS_PERMISSIONS = [Permission.ViewOnboardingList, Permission.ViewOnboardingResults];
@@ -66,27 +69,10 @@ const previewOutput = z.object({
   inReplyTo: z.string().optional().describe('Message-ID of the invite this reminder replies to, when it is threaded.'),
 });
 
-const confirmationShape = {
-  confirmationToken: z.string().describe('Pass to the matching send tool after the user confirms. Valid once, for 15 minutes.'),
-  expiresAt: dateIST.describe('When the confirmation token stops working.'),
-};
+const SEND_RULES = sendRules('the onboardings list and sent emails in the dashboard');
 
-const SEND_RULES = [
-  'Show the preview to the user first and call this only after they explicitly agree; never invent a token.',
-  'The content is taken from the preview, so nothing can be changed here; run the preview again to change anything.',
-  'Calling again with the same token after a success returns the same result without sending again.',
-  'If the result has reason confirmation_in_progress, the first attempt is still running: wait a few seconds and retry with the same token.',
-  'If the result has reason outcome_unknown, do NOT run the preview again: tell the user it may have gone out and ask them to check the onboardings list and sent emails in the dashboard first.',
-  'If the result has reason confirmation_invalid, the token expired or was already used for something else: run the preview again.',
-  'If the result has reason send_quota, the hourly limit of 20 AI sends is reached: the token stays valid until it expires, so try again later with the same token.',
-].join(' ');
-
-const sendAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true };
-const previewAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
-
-function sendMeta(ctx: McpContext): SendMeta {
-  return { via: 'ai', mcpClientName: ctx.clientName };
-}
+const sendAnnotations = SEND_ANNOTATIONS;
+const previewAnnotations = PREVIEW_ANNOTATIONS;
 
 function personText(entry: { name: string; email: string } | null): string {
   if (!entry) return '(person deleted)';
@@ -140,14 +126,6 @@ function onboardingItemOut(item: OnboardingListItem) {
   if (item.lastActivityAt) out.lastActivityAt = toDateIST(item.lastActivityAt);
   if (item.submittedAt) out.submittedAt = toDateIST(item.submittedAt);
   return out;
-}
-
-async function resolveUserId(input: { userId?: string; email?: string }): Promise<string> {
-  if (input.userId) return input.userId;
-  if (!input.email) throw new ServiceError(400, 'Give a userId or an email.', 'invalid_input');
-  const user = await User.findOne({ email: input.email.trim().toLowerCase() }, { _id: 1 }).lean();
-  if (!user) throw new ServiceError(404, `No user has the email ${input.email.trim()}. Use search_users or create_user first.`, 'not_found');
-  return String(user._id);
 }
 
 function expirationFor(value: string): string {

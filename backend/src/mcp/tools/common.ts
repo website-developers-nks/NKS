@@ -1,8 +1,11 @@
 import { z } from 'zod';
 import { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import { formatIST } from '../../lib/send-at';
+import { User } from '../../db/models/user.model';
 import { ServiceError } from '../../services/admin/actor';
 import { OnboardingBrief, UserSummary } from '../../services/admin/users.service';
+import { SendMeta } from '../../services/admin/emails.service';
+import { McpContext } from '../context';
 
 export const DEFAULT_LIMIT = 25;
 export const MAX_LIMIT = 100;
@@ -123,4 +126,42 @@ export function requireUserRef(input: { userId?: string; email?: string }): { us
 
 export function moreHint(nextCursor: string | undefined): string {
   return nextCursor ? '\nMore results exist: call again with cursor set to nextCursor.' : '';
+}
+
+export const CONFIRM_LINE = 'Show this preview to the user and send only after they confirm.';
+
+export function sendRules(checkWhere: string): string {
+  return [
+    'Show the preview to the user first and call this only after they explicitly agree; never invent a token.',
+    'The content is taken from the preview, so nothing can be changed here; run the preview again to change anything.',
+    'Calling again with the same token after a success returns the same result without sending again.',
+    'If the result has reason confirmation_in_progress, the first attempt is still running: wait a few seconds and retry with the same token.',
+    `If the result has reason outcome_unknown, do NOT run the preview again: tell the user it may have gone out and ask them to check ${checkWhere} first.`,
+    'If the result has reason confirmation_invalid, the token expired or was already used for something else: run the preview again.',
+    'If the result has reason send_quota, the hourly limit of 20 AI sends is reached: the token stays valid until it expires, so try again later with the same token.',
+  ].join(' ');
+}
+
+export const SEND_ANNOTATIONS: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true };
+export const PREVIEW_ANNOTATIONS: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+
+export const confirmationShape = {
+  confirmationToken: z.string().describe('Pass to the matching send tool after the user confirms. Valid once, for 15 minutes.'),
+  expiresAt: dateIST.describe('When the confirmation token stops working.'),
+};
+
+export function confirmationTokenInput(previewTool: string) {
+  return z.string().min(1).max(200).describe(`The confirmationToken from ${previewTool}, after the user confirmed.`);
+}
+
+export function sendMeta(ctx: McpContext): SendMeta {
+  return { via: 'ai', mcpClientName: ctx.clientName };
+}
+
+export async function resolveUserId(input: { userId?: string; email?: string }): Promise<string> {
+  if (input.userId) return input.userId;
+  if (!input.email) throw new ServiceError(400, 'Give a userId or an email.', 'invalid_input');
+  const user = await User.findOne({ email: input.email.trim().toLowerCase() }, { _id: 1 }).lean();
+  if (!user) throw new ServiceError(404, `No user has the email ${input.email.trim()}. Use search_users or create_user first.`, 'not_found');
+  return String(user._id);
 }
