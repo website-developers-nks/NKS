@@ -419,9 +419,11 @@ export const sendOnboardingInviteTool = defineTool({
       'send_onboarding_invite',
       input.confirmationToken,
       async (prepared: PreparedInvite, markSent) => {
-        await onboardingToolDeps.consumeSendQuota(String(ctx.admin._id));
         const sent = await onboardingToolDeps.executeOnboardingInvite(ctx.actor, prepared, sendMeta(ctx), {
-          beforeIrreversible: markSent,
+          beforeIrreversible: async () => {
+            await onboardingToolDeps.consumeSendQuota(String(ctx.admin._id));
+            await markSent();
+          },
         });
         return { onboardingId: sent.onboardingId, sent: sent.sent, recipient: prepared.recipient };
       },
@@ -500,9 +502,11 @@ export const sendOnboardingReminderTool = defineTool({
       'send_onboarding_reminder',
       input.confirmationToken,
       async (prepared: PreparedReminder, markSent) => {
-        await onboardingToolDeps.consumeSendQuota(String(ctx.admin._id));
         const sent = await onboardingToolDeps.executeReminder(ctx.actor, prepared, sendMeta(ctx), {
-          beforeIrreversible: markSent,
+          beforeIrreversible: async () => {
+            await onboardingToolDeps.consumeSendQuota(String(ctx.admin._id));
+            await markSent();
+          },
         });
         return { ...sent, recipient: prepared.recipient };
       },

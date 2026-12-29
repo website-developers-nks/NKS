@@ -104,7 +104,9 @@ export async function searchAuditLogs(actor: AdminActor, input: SearchAuditInput
     if (doc.actorEmail) entry.actorEmail = doc.actorEmail;
     if (doc.targetType) entry.targetType = doc.targetType;
     if (doc.targetId) entry.targetId = doc.targetId;
-    if (doc.targetLabel) entry.targetLabel = doc.targetLabel;
+    const isDocument = doc.category === AuditCategory.Document || doc.targetType === 'document';
+    if (isDocument) entry.targetLabel = 'document';
+    else if (doc.targetLabel) entry.targetLabel = doc.targetLabel;
     if (doc.ip) entry.ip = doc.ip;
     const aiClient = metaString(meta, 'clientName');
     if (aiClient) entry.aiClient = aiClient;

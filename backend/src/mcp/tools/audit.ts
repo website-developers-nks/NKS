@@ -30,7 +30,7 @@ export const searchAuditLogsTool = defineTool({
     'Search the dashboard audit log: who did what and when (sign-ins, users created, onboardings registered or reminded, permission and integration changes, and every AI tool call).',
     'Filter by category, action, the actor\'s email, the target id (e.g. an onboarding or user id), outcome, a time range and viaAi (true: only actions done through an AI connection; false: only actions done in the dashboard).',
     'since and until take a date (YYYY-MM-DD, a whole day in India Standard Time (IST): since from 00:00 IST, until up to the end of that day IST) or a date-time with an offset.',
-    'Returns entries newest first with readable labels, paged with cursor. For AI tool calls, aiTool and aiClient say which tool and which AI app.',
+    'Returns entries newest first with readable labels, paged with cursor. Document names are never shown: for document entries targetLabel is just "document". For AI tool calls, aiTool and aiClient say which tool and which AI app.',
   ].join(' '),
   scope: 'admin.read',
   anyOf: [Permission.ViewAuditLogs],

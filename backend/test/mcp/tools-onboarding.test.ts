@@ -459,9 +459,15 @@ test('a validation failure at send time keeps the token retryable and creates no
   const token = (await ok(client, 'preview_onboarding_invite', inviteArgs(ghost))).confirmationToken;
   await User.deleteOne({ _id: ghost._id });
 
+  await McpUsage.deleteMany({});
+  await McpUsage.create({ key: sendKey(olga), count: 5, expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000) });
   const result = await call(client, 'send_onboarding_invite', { confirmationToken: token });
   assert.equal(result.isError, true);
   assert.equal(text(result), 'User not found.');
+  const again = await call(client, 'send_onboarding_invite', { confirmationToken: token });
+  assert.equal(again.isError, true);
+  assert.equal(text(again), 'User not found.');
+  assert.equal((await McpUsage.findOne({ key: sendKey(olga) }).lean())?.count, 5);
   const record = await McpConfirmation.findOne({ tokenHash: sha256(token) }).lean();
   assert.equal(record?.usedAt, undefined);
   assert.equal(record?.sentAt, undefined);
@@ -587,6 +593,28 @@ test('search_audit_logs filters by viaAi, target and IST days and pages with a c
 
   const day = await ok(client, 'search_audit_logs', { since: '2026-12-20', until: '2026-12-20' });
   assert.deepEqual(day.entries.map((e: Structured) => e.id), [String(human._id)]);
+
+  const secretName = 'SECRET-PASSPORT-SCAN-9931.pdf';
+  const download = await AuditLog.create({
+    action: AuditAction.DocumentDownloaded,
+    category: AuditCategory.Document,
+    outcome: 'success',
+    actorEmail: 'olga@x.com',
+    actorLabel: 'Olga Ops',
+    targetType: 'document',
+    targetId: String(new Types.ObjectId()),
+    targetLabel: secretName,
+    meta: { onboardingId: String(new Types.ObjectId()) },
+  });
+  for (const args of [{}, { category: 'document' }, { action: AuditAction.DocumentDownloaded }, { targetId: download.targetId }]) {
+    const raw = await call(client, 'search_audit_logs', args);
+    assert.ok(!raw.isError, text(raw));
+    assert.ok(!JSON.stringify(raw).includes(secretName), JSON.stringify(args));
+    assert.ok(!JSON.stringify(raw).includes('PASSPORT'), JSON.stringify(args));
+  }
+  const docEntry = (await ok(client, 'search_audit_logs', { category: 'document' })).entries[0];
+  assert.equal(docEntry.id, String(download._id));
+  assert.equal(docEntry.targetLabel, 'document');
 
   await ok(client, 'list_onboardings', {});
   const calls = await ok(client, 'search_audit_logs', { viaAi: true, action: AuditAction.AiToolCalled });
