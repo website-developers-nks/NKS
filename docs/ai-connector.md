@@ -18,13 +18,15 @@ The AI always acts **as you**:
 - It has exactly your permission group's permissions, checked fresh on every call. If your permissions change, the AI's change with them on its next call.
 - Everything it does is in the audit log as "<your name> (via <AI app>)". Emails it sends show "Sent via AI (<app>)" in Sent Emails.
 - Nothing that sends an email happens without a preview first (see [Preview, then confirm](#preview-then-confirm)).
+- It cannot send onboarding invites or reminders. It **prepares onboarding drafts**, and an admin sends them from the Register Onboarding page (see [Onboarding drafts](#onboarding-drafts)).
 
 The AI **can never**:
 
 - delete users, change permissions or permission groups, create admins, change passwords, or expire onboardings;
 - see onboarding answers, onboarding documents or their names, onboarding links or keys, OTPs or passwords;
 - change Google Sheets, Google Drive or Slack settings;
-- add attachments (add those in the dashboard).
+- send onboarding invites or onboarding reminders (reminders go out daily at 9:30 AM IST and from the dashboard Remind button);
+- attach files you uploaded in the dashboard. It can only attach files uploaded through an upload link it created in the same connection (see [Attachments from the AI](#attachments-from-the-ai)).
 
 ## What the AI can do
 
@@ -35,8 +37,9 @@ Read (needs the "Read only" or "Read and actions" choice):
 | `whoami`: who you are, your permissions, which tools you have | (none) |
 | `search_users`, `get_user` | Manage Users, Email Users |
 | `list_user_groups`, `get_user_group` | Manage Users, Email Users |
-| `list_onboardings` | View Onboarding List, View Onboarding Results, Manage Onboardings |
-| `get_onboarding_progress` (field labels filled/missing, never answers) | View Onboarding List, View Onboarding Results |
+| `list_onboardings` (with reminder count and last reminder time) | View Onboarding List, View Onboarding Results, Manage Onboardings |
+| `get_onboarding_progress` (field labels filled/missing, never answers; reminders sent) | View Onboarding List, View Onboarding Results |
+| `list_onboarding_drafts` | Manage Onboardings, View Onboarding List |
 | `list_email_templates` | Manage Onboardings, Manage Users, Email Users |
 | `list_conversations`, `list_sent_emails`, `get_sent_email` | Email Users |
 | `list_notifications` | View Notifications |
@@ -51,11 +54,11 @@ Actions (need "Read and actions"):
 | `preview_email_to_user` → `send_email_to_user` | Email Users |
 | `preview_group_email` → `send_group_email` | Email Users |
 | `cancel_scheduled_email`, `enable_replies` | Email Users |
-| `preview_onboarding_invite` → `send_onboarding_invite` | Manage Onboardings |
-| `preview_onboarding_reminder` → `send_onboarding_reminder` | Manage Onboardings |
+| `create_onboarding_draft`, `update_onboarding_draft`, `delete_onboarding_draft` | Manage Onboardings |
+| `create_upload_link`, `list_upload_link_files` | Manage Onboardings, Email Users |
 | `mark_notifications_read` | View Notifications |
 
-A tool you can't use is not shown to the AI at all. There are also four ready-made prompts: `onboarding_status_report`, `email_group`, `reply_to_group_email`, `remind_pending_onboardings`.
+A tool you can't use is not shown to the AI at all. There are also four ready-made prompts: `onboarding_status_report`, `email_group`, `reply_to_group_email`, `pending_onboardings_report` (a report of who is pending and their reminders; it sends nothing).
 
 Notes for the AI's answers:
 
@@ -75,16 +78,60 @@ When connecting, you choose one of two scopes on the consent page:
 
 ## Preview, then confirm
 
-Every email, onboarding invite and reminder is a two-step call:
+Every email is a two-step call:
 
-1. A `preview_*` tool checks everything a send would check, renders the email exactly as it will go out (subject, recipients, CC/BCC, body, schedule in IST, thread), and returns a confirmation token valid for **15 minutes**.
+1. A `preview_*` tool checks everything a send would check, renders the email exactly as it will go out (subject, recipients, CC/BCC, attachments, body, schedule in IST, thread), and returns a confirmation token valid for **15 minutes**.
 2. The AI must show you the preview and call the matching `send_*` tool with that token only after you agree. The send uses what was previewed; the AI cannot change it in between. A token works once. If a send times out and the AI retries with the same token, it gets the first result back; no second email goes out.
 
-Before a preview the AI asks you about optional items (extra message, subject, CC, BCC, subtitle, schedule). Each preview also lists what will **not** be included (for example "No documents or attachments", "No CC"), and the AI reads that out and waits for your yes.
+Before a preview the AI asks you about optional items (CC, BCC, subtitle, schedule, documents to attach). Each preview also lists what will **not** be included (for example "No attachments (use create_upload_link to add files)", "No CC"), and the AI reads that out and waits for your yes.
 
 If the group changed after the preview (someone removed or added), the send refuses and names the people affected. Preview again.
 
 `cancel_scheduled_email` has no token (it stops a send rather than causing one), but the AI is told to ask you first.
+
+## Onboarding drafts
+
+The AI cannot send onboarding invites. It prepares **drafts** instead:
+
+- `create_onboarding_draft` needs only the person (user id or email). Company, office, department, employment type, link expiry, extra message (Markdown), subject, CC, BCC and attachments are optional. The result lists what is still **missing** before the draft can be sent, and what is not included. The AI asks you about the optional items first.
+- `update_onboarding_draft` and `delete_onboarding_draft` work only on drafts the AI created for the same admin that have not been sent.
+- Custom questions, Google Sheet/Drive sync and the session length can only be set in the dashboard.
+- Drafts don't count toward the 20 sends per hour.
+
+On the **Register Onboarding** page, admins see the drafts (person, company, prepared by "<admin>" or "<admin> via AI (<app>)", created time, attachments). They can open a draft in the normal form, edit it and send it, or tick several and press **Send selected**. Sending a draft uses exactly the same code as the form, so the email, attachments, Sheet/Drive sync, audit log and email log are identical. A draft is sent at most once; if the send fails it stays a draft and the error is shown next to it. Send selected handles up to 50 drafts and reports each one as sent, failed (with the reason, for example "Company is missing.") or not reached (left as a draft when time ran out; send them again).
+
+**A CSV of new joiners:** give the AI the CSV. It creates the users that don't exist yet and one draft per person, then you review the drafts on the Register Onboarding page and send the selected ones.
+
+Dashboard API (all need **Manage Onboardings**, admin session cookie):
+
+| Route | Does |
+|---|---|
+| `GET /api/admin/onboarding-drafts?status=draft\|sent&cursor&limit` | List (default `draft`, newest first, 50 per page, max 100): `{ drafts, total, nextCursor? }` |
+| `GET /api/admin/onboarding-drafts/:id` | One draft |
+| `POST /api/admin/onboarding-drafts` | Create from the same body `/register-onboarding` takes; nothing is required except `userId` |
+| `PUT /api/admin/onboarding-drafts/:id` | Replace the draft with the body (fields left out are cleared) |
+| `DELETE /api/admin/onboarding-drafts/:id` | Delete a draft that was not sent: `{ id, deleted: true }` |
+| `POST /api/admin/onboarding-drafts/:id/send` | Send one: `{ id, status: "sent", onboardingId, person }` |
+| `POST /api/admin/onboarding-drafts/send` | `{ ids: [...] }` (1 to 50): `{ results: [{ id, status, person, onboardingId?, error? }], sent, failed, notReached }` |
+
+Audit log actions: `onboarding.draft_created`, `onboarding.draft_updated`, `onboarding.draft_deleted`, `onboarding.draft_sent` (the send also writes the normal "Registered onboarding" entry).
+
+## Attachments from the AI
+
+AI apps can't pass files through MCP, so the AI asks you to upload them on a short-lived page:
+
+1. The AI calls `create_upload_link` and gives you a link like `<PUBLIC_BASE_URL>/mcp-upload.html#nksu_…`. The secret is after `#`, so it never reaches server logs or Referer headers.
+2. You open it and drop the files. The page shows "Uploading for <admin> via <app>", the purpose and the expiry. It does nothing else.
+3. The AI calls `list_upload_link_files` and passes the file ids to an email preview or a draft. The preview lists the attached file names and sizes.
+
+Rules:
+
+- A link lasts **30 minutes** and accepts up to **10 files**, each up to 10 MB like dashboard attachments; on Vercel the 4.5 MB request limit applies.
+- Only the SHA-256 of the link secret is stored. The link record is removed a day after it expires.
+- Uploads stop as soon as the AI connection is disconnected or expires.
+- The AI can attach only files uploaded through a link from the **same admin and the same connection** (`attachment_not_allowed` otherwise). Files you uploaded in the dashboard are never attachable by the AI. The send step checks this again.
+- Audit log: `ai.upload_link_created` and `ai.file_uploaded` (file name, size and link id; never the contents).
+- Endpoints (inside the MCP kill switch): `GET /api/mcp/upload/:token/info` returns `{ adminName, clientName, purpose, expiresAt, filesUploaded, maxFiles, maxBytes }`; `POST /api/mcp/upload/:token` takes one multipart `file` per request and returns `{ attachmentId, name, size }`. Errors: `404 link_not_found`, `410 link_expired`, `410 connection_ended`, `409 link_full`, `413 file_too_large`, `400 invalid_upload`, `429 rate_limited` (30 uploads per minute per IP, 20 per link).
 
 ## Limits
 
@@ -94,6 +141,7 @@ If the group changed after the preview (someone removed or added), the send refu
 | Calls to `/api/mcp` per IP address | 600 per minute |
 | Confirmed sends per admin | 20 per hour (a group email counts as one) |
 | Request body to `/api/mcp` | 1 MB |
+| Upload link | 30 minutes, 10 files; 30 uploads per minute per IP, 20 per link, 60 info requests per minute per IP |
 | One tool call | stopped after 20 seconds |
 | `/api/mcp/oauth/authorize` | 30 per minute per IP |
 | `/api/mcp/oauth/token` | 60 per minute per IP |
@@ -192,7 +240,7 @@ Where each value comes from (checked 2026-12-29):
 
 - **Node 22.12 or later.** `marked` (the Markdown converter for email bodies) is an ES module loaded with `require()`, which works without flags from Node 22.12. Vercel's default Node 22.x runtime meets this; do not pin an older version.
 - **Public clients only.** Clients register with `token_endpoint_auth_method: none` and must use PKCE with `S256`. No client secrets are issued.
-- **Routing.** `vercel.json` rewrites `/.well-known/(oauth-.*)` and `/api/(.*)` to the Express function. `mcp-authorize.html` is served as a static page with `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'` and `Referrer-Policy: no-referrer`; the other pages keep their headers through a negative-lookahead rule.
+- **Routing.** `vercel.json` rewrites `/.well-known/(oauth-.*)` and `/api/(.*)` to the Express function. `mcp-authorize.html` and `mcp-upload.html` are served as static pages with `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'` and `Referrer-Policy: no-referrer`; the other pages keep their headers through a negative-lookahead rule.
 - **Rate-limit store** is in memory per Vercel instance; the daily and send caps are counted in Mongo so they hold across instances.
 - **Clients create registrations.** Claude registers a new client on each fresh connection. Registrations with no grant are deleted after 30 days.
 
@@ -208,6 +256,8 @@ Ship with `MCP_ENABLED=false`, then:
 
 These were not tested locally; check each on the first preview:
 
+- [ ] `curl -I <preview>/mcp-upload.html` shows the same three headers as `mcp-authorize.html` below, plus `X-Content-Type-Options: nosniff`.
+- [ ] An upload of a file just under 4.5 MB through an upload link succeeds and one just over it is refused with a clear message on the page.
 - [ ] `curl -I <preview>/mcp-authorize.html` shows `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'` and `Referrer-Policy: no-referrer`, and not the site-wide `SAMEORIGIN` header.
 - [ ] `curl -I <preview>/index.html` still shows `X-Frame-Options: SAMEORIGIN` and `Referrer-Policy: strict-origin-when-cross-origin` (Vercel accepted the negative-lookahead `source` in `vercel.json`).
 - [ ] `curl <preview>/.well-known/oauth-protected-resource/api/mcp` and `curl <preview>/.well-known/oauth-authorization-server` return JSON (through the rewrite, not the static 404 page), with `resource` = `<preview>/api/mcp`.

@@ -45,18 +45,21 @@ The admin's permissions are re-read on every call. If they lose a permission, th
 
 ## 3. Ground rules
 
-1. **Preview, show, confirm, then send.** Every email, onboarding invite and reminder needs a `preview_*` call first. Show the preview to the user, wait for a clear yes, then call the matching `send_*` tool with the `confirmationToken`. Never make up a token and never treat your own judgement as the user's yes.
-2. **Ask about optional items before the preview, and point out what is left out.** Before a `preview_*` call, ask the user about the optional items listed in that tool's description (for example extra message, custom subject, CC, BCC, subtitle, schedule) unless they already said. Every preview returns `notIncluded`: plain sentences such as "No documents or attachments (attach them in the dashboard if needed)" or "No CC". Read them out with the preview and get an explicit yes that this is fine before sending.
-3. **Resolve names to ids first.** Use `search_users`, `list_user_groups` or `get_user_group` before acting. Do not guess ids.
-4. **Ask before destructive steps.** Ask before `remove_group_member`, `cancel_scheduled_email`, and `set_group_fields` when it would remove fields (that also removes those fields' values).
-5. **Things you cannot see or do.** Send the user to the dashboard for:
+1. **Preview, show, confirm, then send.** Every email needs a `preview_*` call first. Show the preview to the user, wait for a clear yes, then call the matching `send_*` tool with the `confirmationToken`. Never make up a token and never treat your own judgement as the user's yes.
+2. **You cannot send onboarding invites or reminders.** You prepare onboardings as **drafts** (`create_onboarding_draft`). An admin reviews them and sends them from the Register Onboarding page of the dashboard. Reminders go out automatically every day at 9:30 AM IST to people idle for a day, and admins can press **Remind** in the dashboard. You can report who is pending, how many reminders they had and when the last one went out.
+3. **Ask about optional items first, and point out what is left out.** Before a `preview_*` call or a draft, ask the user about the optional items listed in that tool's description (for example company, office, extra message, custom subject, CC, BCC, subtitle, schedule, documents to attach) unless they already said. Previews and drafts return `notIncluded`: plain sentences such as "No attachments (use create_upload_link to add files)" or "No CC". Read them out and, for emails, get an explicit yes that this is fine before sending.
+4. **Resolve names to ids first.** Use `search_users`, `list_user_groups` or `get_user_group` before acting. Do not guess ids.
+5. **Ask before destructive steps.** Ask before `remove_group_member`, `cancel_scheduled_email`, `delete_onboarding_draft`, and `set_group_fields` when it would remove fields (that also removes those fields' values).
+6. **Things you cannot see or do.** Send the user to the dashboard for:
+   - sending onboarding invites and reminders (you only prepare drafts);
+   - custom questions and Google Sheet/Drive sync on an onboarding (the admin adds them when opening the draft);
    - onboarding answers and onboarding documents (or their names), onboarding links and keys, OTPs and passwords;
-   - attachments (add them in the dashboard);
+   - files the admin uploaded in the dashboard (you can only attach files uploaded through your own upload link, see section 5);
    - deleting users, creating admins, changing permissions or permission groups, changing passwords, expiring onboardings;
    - Google Sheets, Drive or Slack settings.
-6. **Missing tools.** Only the tools this admin may use are listed. If a tool is missing, either their permission group does not allow it or the connection is read-only. Call `whoami` to see which and why.
-7. **Times.** Dates come back as `{ "iso": "<UTC>", "ist": "<India time>" }`. Show the IST value to the user. A `sendAt` must include a timezone offset, for example `2027-01-05T09:30:00+05:30`; a time without an offset is refused (`send_at_timezone`). A date-only filter such as `2026-12-29` means that whole day in IST.
-8. **Paging.** List tools take `limit` (default 25, max 100) and `cursor`. When a result has `nextCursor`, more results exist: call again with `cursor` set to it.
+7. **Missing tools.** Only the tools this admin may use are listed. If a tool is missing, either their permission group does not allow it or the connection is read-only. Call `whoami` to see which and why.
+8. **Times.** Dates come back as `{ "iso": "<UTC>", "ist": "<India time>" }`. Show the IST value to the user. A `sendAt` must include a timezone offset, for example `2027-01-05T09:30:00+05:30`; a time without an offset is refused (`send_at_timezone`). A date-only filter such as `2026-12-29` means that whole day in IST.
+9. **Paging.** List tools take `limit` (default 25, max 100) and `cursor`. When a result has `nextCursor`, more results exist: call again with `cursor` set to it.
 
 ## 4. Tools
 
@@ -71,8 +74,9 @@ Call `whoami` first in a new conversation. It returns the admin, their permissio
 | `get_user` | Get one user's details | Manage Users, Email Users |
 | `list_user_groups` | List groups (query, limit, cursor) | Manage Users, Email Users |
 | `get_user_group` | Get a group's members, custom fields and member values | Manage Users, Email Users |
-| `list_onboardings` | List onboardings by status and date | View Onboarding List, View Onboarding Results, Manage Onboardings |
-| `get_onboarding_progress` | See which fields are filled or missing (labels only, never answers) | View Onboarding List, View Onboarding Results |
+| `list_onboardings` | List onboardings by status and date, with `reminderCount` and `lastReminderAt` | View Onboarding List, View Onboarding Results, Manage Onboardings |
+| `get_onboarding_progress` | See which fields are filled or missing (labels only, never answers), reminders sent and the last reminder time | View Onboarding List, View Onboarding Results |
+| `list_onboarding_drafts` | List onboarding drafts waiting to be sent (or already sent), who prepared them and what is missing | Manage Onboardings, View Onboarding List |
 | `list_email_templates` | List saved email bodies | Manage Onboardings, Manage Users, Email Users |
 | `list_conversations` | List emails and invites you can reply to for a person | Email Users |
 | `list_sent_emails` | List a person's or a group's emails (status filter, paging) | Email Users |
@@ -93,27 +97,27 @@ Call `whoami` first in a new conversation. It returns the admin, their permissio
 | `preview_group_email` → `send_group_email` | Email a group (new or reply) | Email Users |
 | `cancel_scheduled_email` | Stop a scheduled email that has not gone out | Email Users |
 | `enable_replies` | Recover reply threads for older group emails | Email Users |
-| `preview_onboarding_invite` → `send_onboarding_invite` | Invite a user to onboarding | Manage Onboardings |
-| `preview_onboarding_reminder` → `send_onboarding_reminder` | Remind a user to finish onboarding | Manage Onboardings |
+| `create_onboarding_draft` | Prepare an onboarding invite for one person as a draft (nothing is sent) | Manage Onboardings |
+| `update_onboarding_draft`, `delete_onboarding_draft` | Change or delete a draft you created (AI drafts of this admin, not yet sent) | Manage Onboardings |
+| `create_upload_link` | Get a 30-minute link where the user uploads documents for you to attach | Manage Onboardings, Email Users |
+| `list_upload_link_files` | List the files uploaded through your link, with their `attachmentId`s | Manage Onboardings, Email Users |
 | `mark_notifications_read` | Mark 1 to 100 notifications read | View Notifications |
 
 ### Prompts
 
-The server offers four ready-made prompts, shown only when you have the tools they need: `onboarding_status_report`, `email_group`, `reply_to_group_email`, `remind_pending_onboardings`.
+The server offers four ready-made prompts, shown only when you have the tools they need: `onboarding_status_report`, `email_group`, `reply_to_group_email`, `pending_onboardings_report` (a report only: who is pending, idle days, reminders sent, last reminder time).
 
-## 5. Sending emails, invites and reminders
+## 5. Sending emails
 
 ### The flow
 
-1. Ask the user about the optional items the preview tool lists, unless they already said:
-   - onboarding invite: extra message, custom subject, CC, BCC (documents/attachments, custom questions and Google Sheet/Drive sync are only possible in the dashboard);
-   - email to a person or group: CC, BCC, subtitle, a scheduled time, and per-member CC for separate group emails (attachments are only possible in the dashboard).
+1. Ask the user about the optional items the preview tool lists, unless they already said: CC, BCC, subtitle, a scheduled time, documents to attach, and per-member CC for separate group emails.
 2. Call the `preview_*` tool.
    - It runs every check a real send would run.
-   - It renders the email exactly as it will go out: subject, recipients, CC/BCC, body, schedule in IST, and the thread it replies to.
-   - It returns `notIncluded`, a list of plain sentences naming what the email will not include (for an invite always no documents or attachments, no custom questions, no Google Sheet or Drive sync; plus, when they apply, "No extra message", "Default subject: ...", "No CC", "No BCC". For emails always no attachments; plus "No CC", "No BCC", "No subtitle", "No per-member CC", "Sends right after confirmation (not scheduled)" when they apply). The same lines appear in the text result under "Not included".
+   - It renders the email exactly as it will go out: subject, recipients, CC/BCC, attachments (name and size), body, schedule in IST, and the thread it replies to.
+   - It returns `notIncluded`, a list of plain sentences naming what the email will not include ("No attachments (use create_upload_link to add files)" when nothing is attached, "No CC", "No BCC", "No subtitle", "No per-member CC", "Sends right after confirmation (not scheduled)" when they apply). The same lines appear in the text result under "Not included".
    - It returns a `confirmationToken`, valid once, for 15 minutes.
-3. Show the user the subject, the recipients, the body (or a faithful summary), when it will be sent, and the `notIncluded` list. Ask them to confirm that what is left out is fine.
+3. Show the user the subject, the recipients, the attachments, the body (or a faithful summary), when it will be sent, and the `notIncluded` list. Ask them to confirm that what is left out is fine.
 4. When the user says yes, call the matching `send_*` tool with only the token. Content cannot be changed at this step. To change anything, run the preview again and confirm again.
 
 ### Writing the email
@@ -130,6 +134,31 @@ The server offers four ready-made prompts, shown only when you have the tools th
   - For a group, use `replyToId`; the id comes from `list_sent_emails` with `groupId`.
   - Members with no earlier thread get a new email. The preview counts them in `threaded` and `unthreaded`.
 - **Scheduling.** Set `sendAt` with a timezone offset. Leave it out to send right after confirmation.
+- **Attachments.** Pass `attachmentIds` from `list_upload_link_files` (see "Attaching documents" below). In group emails every member gets the same files.
+
+### Attaching documents
+
+Files cannot travel through the chat, so the user uploads them on a web page:
+
+1. Call `create_upload_link` with a short `purpose` (for example "Offer letter for Ada Lovelace"; no sensitive data). You get `uploadLinkId`, `url` and `expiresAt`.
+2. Give the `url` to the user. It works for 30 minutes and takes up to 10 files (each at most 10 MB; on the live site uploads above about 4.5 MB are refused). The page shows "Uploading for <admin> via <your app>". Do not open the link yourself.
+3. When the user says they are done, call `list_upload_link_files` with the `uploadLinkId`. It lists `attachmentId`, name, size and upload time. An empty list means nothing was uploaded yet.
+4. Pass the `attachmentId`s as `attachmentIds` to `preview_email_to_user`, `preview_group_email`, `create_onboarding_draft` or `update_onboarding_draft`.
+
+Only files uploaded through a link created in **this** connection can be attached. Any other id (for example a file the admin uploaded in the dashboard, or one uploaded through another AI app's link) is refused with `attachment_not_allowed`. The send step checks the files again. If the connection is disconnected or expires, its open links stop accepting files.
+
+## 5a. Onboarding drafts
+
+You cannot send onboarding invites. You prepare **drafts**; an admin opens them on the Register Onboarding page, can edit them, add custom questions and Google Sheet/Drive sync, and sends them one by one or several at once.
+
+1. Ask about the optional items unless the user already said: company, office (location), department, employment type, link expiry date, extra message (Markdown), custom subject, CC, BCC and documents (via an upload link). Do not silently leave them out.
+2. Call `create_onboarding_draft` with `userId` or `email` (create the user with `create_user` first if needed) and whatever the user gave. Only the person is required.
+3. Show the user the returned summary:
+   - `missing`: fields still needed before the draft can be sent (Company, Office location, Department, Employment type, Link expiry date). Ask the user for them and call `update_onboarding_draft`, or tell them the admin will fill them in.
+   - `notIncluded`: for example "Custom questions and Google Sheet/Drive sync can be added by the admin when opening the draft in the dashboard", "No attachments (use create_upload_link to add files)", "No extra message", "No extra CC".
+4. Tell the user that nothing was sent and that an admin sends the draft from the Register Onboarding page.
+
+`update_onboarding_draft` changes only the fields you pass (an empty text or empty list removes a value; `attachmentIds` replaces the attached files). You can change or delete only drafts created through the AI for the same admin that are not sent yet; others are refused with `draft_not_editable`, sent drafts with `draft_sent`. Drafts do not count toward the 20 sends per hour.
 
 ### Group send results
 
@@ -146,11 +175,11 @@ Report all three to the user.
 | (success) | Sent or scheduled | Report the result. Calling again with the same token returns the same result and sends nothing. |
 | `confirmation_in_progress` | Your first attempt is still running | Wait a few seconds and retry with the **same** token. |
 | `timeout` | The call took over 20 seconds and was stopped | Call the **same** send tool again with the **same** token. You get the stored result, or `confirmation_in_progress`. **Never preview again after a timeout.** |
-| `outcome_unknown` | It may have gone out | **Do not preview again.** Tell the user it may have been sent and ask them to check Sent Emails (or the onboarding list) first. |
-| `invite_rolled_back` | The invite email failed and no onboarding was created | It is safe to preview again if the user wants to retry. |
+| `outcome_unknown` | It may have gone out | **Do not preview again.** Tell the user it may have been sent and ask them to check Sent Emails first. |
 | `confirmation_invalid` | The token expired, was used for something else, or belongs to another tool | Run the preview again and get a fresh confirmation. |
 | `send_quota` | 20 AI sends this hour already | The token stays valid until it expires. Try again later with the same token, or tell the user to use the dashboard. |
 | `recipients_changed` | Group members were added or removed after the preview | Tell the user who changed, preview again, and confirm again. |
+| `attachment_not_allowed` | An attachment is no longer allowed (see "Attaching documents") | Tell the user; preview again with files from a new upload link. The token stays valid. |
 | `no_thread` | The email being replied to can no longer be threaded | Tell the user. Offer a new email instead, or `enable_replies` for older group emails. |
 
 The golden rule: **one user confirmation, at most one email.** When unsure whether something went out, ask the user to check before doing anything that could send again.
@@ -165,6 +194,7 @@ The golden rule: **one user confirmation, at most one email.** When unsure wheth
 | One tool call | Stopped after 20 seconds |
 | Request body | 1 MB |
 | Confirmation token | 15 minutes, single use |
+| Upload link | 30 minutes, 10 files, 10 MB per file (about 4.5 MB on the live site); 30 uploads per minute per network, 20 per link |
 | Connection | 1 hour to 30 days, chosen by the admin on approval (default 1 day) |
 | Access token / refresh token | 1 hour / 30 days (rotated on each use), never past the connection's end |
 
@@ -182,6 +212,9 @@ A failed tool call returns `isError: true` with a plain-language message in the 
 | `missing_permission` | The admin's group does not allow this | Tell the user. Do not look for a workaround. |
 | `insufficient_scope` | The connection is read-only | Tell the user to reconnect with "Allow read and actions". |
 | `mailbox_unavailable` | The mail server could not be reached for reply recovery | Try later. |
+| `attachment_not_allowed` | An `attachmentId` is not a file uploaded through a link from this connection | Use `create_upload_link` and `list_upload_link_files`. |
+| `draft_not_editable`, `draft_sent` | The draft is not yours to change, or was already sent | Tell the user; an admin can change it in the dashboard. |
+| `dashboard_only` | Custom questions, Sheet/Drive sync or session length were sent for a draft | Only an admin can set these in the dashboard. |
 | `internal_error` | Unexpected server error | Retry once at most, then tell the user. |
 
 Plus the send-specific reasons in section 5.
@@ -200,15 +233,14 @@ Plus the send-specific reasons in section 5.
 6. Report `sentNow`, `queued` and `failed`.
 
 **"Remind everyone pending to finish onboarding."**
-Use the `remind_pending_onboardings` prompt, or `list_onboardings`, then for each person `preview_onboarding_reminder`. Show the list, get one clear yes for each send (or for the batch, if the user explicitly approves the batch), then `send_onboarding_reminder` per token. Mind the 20 sends per hour.
+You cannot send reminders. Use the `pending_onboardings_report` prompt (or `list_onboardings` with status pending) to show who is pending, idle days, `reminderCount` and `lastReminderAt`. Explain that the daily job at 9:30 AM IST reminds idle people automatically and that an admin can press **Remind** on the Onboardings page to send one now. If the user wants a custom message instead, offer a normal email with `preview_email_to_user` or `preview_group_email` (with `onlyMembers`).
 
 **"Here is a CSV of new joiners, onboard them."**
-1. Ask once, up front, for the details shared by all rows unless the CSV has them: company, location, department, employment type, link expiry, and the optional items (extra message, custom subject, CC, BCC). Remind the user that documents/attachments, custom questions and Google Sheet/Drive sync are not possible here.
+1. Ask once, up front, for the details shared by all rows unless the CSV has them: company, office, department, employment type, link expiry, and the optional items (extra message, custom subject, CC, BCC, documents). Explain that you prepare drafts and an admin sends them.
 2. For each row, `search_users` by email. If the person exists, use them and flag it (skip them if `search_users` shows their latest onboarding is already pending or completed, unless the user says otherwise). If not, `create_user` with email, first name and last name.
-3. For each person, `preview_onboarding_invite`. Show the list of previews (name, email, subject, expiry) with the `notIncluded` lines, which are the same for every row unless the inputs differ.
-4. Get the user's explicit yes for the batch, then call `send_onboarding_invite` once per person, each with its own token.
-5. At most 20 invites go out per hour. On `send_quota`, stop and continue later with the same tokens. Tokens last only 15 minutes, so for a long list preview the next batch only when you are ready to send it, and confirm each batch.
-6. Report per row: created, existing (skipped or reused), invited, failed (with the reason).
+3. For each person, `create_onboarding_draft`. If shared documents are needed, create one upload link first and reuse its `attachmentId`s for every draft.
+4. Report per row: user created or existing, draft id, and anything still `missing`.
+5. Tell the user to open the Register Onboarding page, review the drafts, tick the ones to send and press **Send selected** (or open one to edit it first). Drafts do not count toward the 20 sends per hour.
 
 **Send timed out.**
 Call the same `send_*` tool with the same token. Do not preview again.
