@@ -16,6 +16,7 @@ export enum Permission {
   ManageSlack = 'manage_slack',
   ViewNotifications = 'view_notifications',
   ViewAuditLogs = 'view_audit_logs',
+  UseAiConnector = 'use_ai_connector',
 }
 
 export const PERMISSION_LABELS: Record<Permission, string> = {
@@ -34,6 +35,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   [Permission.ManageSlack]: 'Manage Slack Notifications',
   [Permission.ViewNotifications]: 'View Notifications',
   [Permission.ViewAuditLogs]: 'View Audit Logs',
+  [Permission.UseAiConnector]: 'Use AI connector',
 };
 
 export interface IPermissionGroup extends Document {

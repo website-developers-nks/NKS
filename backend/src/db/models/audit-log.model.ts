@@ -7,6 +7,7 @@ export enum AuditCategory {
   Onboarding = 'onboarding',
   Document = 'document',
   Config = 'config',
+  Ai = 'ai',
 }
 
 export enum AuditAction {
@@ -35,6 +36,11 @@ export enum AuditAction {
   ConfigSheetChanged = 'config.sheet_changed',
   ConfigDriveChanged = 'config.drive_changed',
   ConfigSlackChanged = 'config.slack_changed',
+
+  AiConnected = 'ai.connected',
+  AiRevoked = 'ai.revoked',
+  AiTokenReuseDetected = 'ai.token_reuse_detected',
+  AiToolCalled = 'ai.tool_called',
 }
 
 export type AuditOutcome = 'success' | 'failure';

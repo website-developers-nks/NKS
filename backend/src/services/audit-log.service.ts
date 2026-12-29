@@ -30,6 +30,10 @@ const CATEGORY_BY_ACTION: Record<AuditAction, AuditCategory> = {
   [AuditAction.ConfigSheetChanged]: AuditCategory.Config,
   [AuditAction.ConfigDriveChanged]: AuditCategory.Config,
   [AuditAction.ConfigSlackChanged]: AuditCategory.Config,
+  [AuditAction.AiConnected]: AuditCategory.Ai,
+  [AuditAction.AiRevoked]: AuditCategory.Ai,
+  [AuditAction.AiTokenReuseDetected]: AuditCategory.Ai,
+  [AuditAction.AiToolCalled]: AuditCategory.Ai,
 };
 
 export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
@@ -53,6 +57,10 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   [AuditAction.ConfigSheetChanged]: 'Changed Google Sheet config',
   [AuditAction.ConfigDriveChanged]: 'Changed Google Drive config',
   [AuditAction.ConfigSlackChanged]: 'Changed Slack config',
+  [AuditAction.AiConnected]: 'AI app connected',
+  [AuditAction.AiRevoked]: 'AI app disconnected',
+  [AuditAction.AiTokenReuseDetected]: 'AI token reuse detected',
+  [AuditAction.AiToolCalled]: 'AI tool used',
 };
 
 export const AUDIT_CATEGORY_LABELS: Record<AuditCategory, string> = {
@@ -62,6 +70,7 @@ export const AUDIT_CATEGORY_LABELS: Record<AuditCategory, string> = {
   [AuditCategory.Onboarding]: 'Onboarding',
   [AuditCategory.Document]: 'Documents',
   [AuditCategory.Config]: 'Integrations',
+  [AuditCategory.Ai]: 'AI',
 };
 
 export interface AuditActor {
