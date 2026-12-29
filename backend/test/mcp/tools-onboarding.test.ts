@@ -26,6 +26,7 @@ import { McpGrant, IMcpGrant } from '../../src/db/models/mcp-grant.model';
 import { McpToken } from '../../src/db/models/mcp-token.model';
 import { McpUsage } from '../../src/db/models/mcp-usage.model';
 import { McpConfirmation } from '../../src/db/models/mcp-confirmation.model';
+import { OnboardingDraft } from '../../src/db/models/onboarding-draft.model';
 import { RateLimitHit } from '../../src/db/models/rate-limit-hit.model';
 import { AuditLog, AuditAction, AuditCategory } from '../../src/db/models/audit-log.model';
 import { getMcpConfig } from '../../src/mcp/config';
@@ -36,15 +37,14 @@ import { sha256 } from '../../src/mcp/auth/secrets';
 const PUBLIC_BASE = 'https://admin.example.com';
 const DAY = 24 * 60 * 60 * 1000;
 const SENTINEL = 'SENTINEL-ANSWER-7731';
-const PLACEHOLDER = '[personal onboarding link]';
-const CONFIRM_LINE = 'Show this preview to the user and send only after they confirm.';
+const REMOVED_TOOLS = ['preview_onboarding_invite', 'send_onboarding_invite', 'preview_onboarding_reminder', 'send_onboarding_reminder'];
 const NEW_TOOLS = [
   'list_onboardings',
   'get_onboarding_progress',
-  'preview_onboarding_invite',
-  'send_onboarding_invite',
-  'preview_onboarding_reminder',
-  'send_onboarding_reminder',
+  'list_onboarding_drafts',
+  'create_onboarding_draft',
+  'update_onboarding_draft',
+  'delete_onboarding_draft',
   'list_notifications',
   'mark_notifications_read',
   'search_audit_logs',
@@ -134,27 +134,6 @@ async function setCreatedAt(id: unknown, iso: string) {
   await OnboardingAuth.collection.updateOne({ _id: id as Types.ObjectId }, { $set: { createdAt: new Date(iso) } });
 }
 
-const inviteArgs = (user: IUser, extra: Record<string, unknown> = {}) => ({
-  userId: String(user._id),
-  company: Company.NKSR,
-  location: OfficeLocation.Gurugram,
-  department: Department.Business,
-  employmentType: EmploymentType.Intern,
-  expirationDate: new Date(Date.now() + 10 * DAY).toISOString(),
-  title: 'Summer internship',
-  extraContent: 'Bring **your laptop**',
-  ...extra,
-});
-
-function sendKey(admin: IUser): string {
-  return `sends:${String(admin._id)}:${new Date().toISOString().slice(0, 13)}`;
-}
-
-async function rememberKeys(userId: unknown) {
-  const auths = await OnboardingAuth.find({ user: userId }, { onboardingKey: 1 }).lean();
-  for (const auth of auths) if (!allKeys.includes(auth.onboardingKey)) allKeys.push(auth.onboardingKey);
-}
-
 before(async () => {
   setMcpLogger(() => undefined);
   const smtp = await startTestSmtp({ rejectRecipients: ['rex@x.com'] });
@@ -189,6 +168,7 @@ before(async () => {
     McpClient.init(),
     McpUsage.init(),
     McpConfirmation.init(),
+    OnboardingDraft.init(),
     RateLimitHit.init(),
   ]);
 
@@ -237,30 +217,23 @@ test('the onboarding, notification and audit tools are listed with the right ann
   const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
   const tools = new Map((await client.listTools()).tools.map((tool) => [tool.name, tool]));
   for (const name of NEW_TOOLS) assert.ok(tools.has(name), `${name} missing`);
-  for (const name of ['send_onboarding_invite', 'send_onboarding_reminder']) {
-    assert.deepEqual(tools.get(name)?.annotations, {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: true,
-    });
-    const description = String(tools.get(name)?.description);
-    assert.match(description, /preview/i);
-    assert.match(description, /confirmation_in_progress/);
-    assert.match(description, /outcome_unknown/);
-    if (name === 'send_onboarding_invite') {
-      assert.match(description, /invite_rolled_back/);
-      assert.doesNotMatch(description, /if nothing is there/);
-    }
-    assert.match(description, /reason timeout, call this same send tool again with the same confirmationToken/);
-    assert.match(description, /Never run the preview again after a timeout/);
+  for (const name of REMOVED_TOOLS) assert.ok(!tools.has(name), `${name} should be gone`);
+  for (const name of ['create_onboarding_draft', 'update_onboarding_draft', 'list_onboarding_drafts']) {
+    assert.match(String(tools.get(name)?.description), /You cannot send onboarding invites/);
   }
+  const createDescription = String(tools.get('create_onboarding_draft')?.description);
+  assert.match(createDescription, /ask the user about the optional items/);
+  assert.match(createDescription, /company, office, department, employment type, link expiry date, extra message, custom subject, CC, BCC and documents/);
+  assert.match(createDescription, /CSV/);
+  assert.equal(tools.get('delete_onboarding_draft')?.annotations?.destructiveHint, true);
+  assert.equal(tools.get('create_onboarding_draft')?.annotations?.openWorldHint, false);
+  assert.equal(tools.get('list_onboarding_drafts')?.annotations?.readOnlyHint, true);
   assert.equal(tools.get('list_onboardings')?.annotations?.readOnlyHint, true);
   assert.match(String(tools.get('list_onboardings')?.description), /IST/);
 
   const viewer = await connect(veraGrant, ['admin.read', 'admin.write']);
   const visible = (await viewer.listTools()).tools.map((tool) => tool.name).sort();
-  assert.deepEqual(visible, ['get_onboarding_progress', 'list_onboardings', 'whoami']);
+  assert.deepEqual(visible, ['get_onboarding_progress', 'list_onboarding_drafts', 'list_onboardings', 'whoami']);
 });
 
 test('list_onboardings filters pending not started and counts filled fields without the key', async () => {
@@ -351,243 +324,119 @@ test('get_onboarding_progress returns labels and never an answer', async () => {
   assert.equal(text(missing), 'Onboarding not found.');
 });
 
-test('invite preview shows the placeholder, send delivers the real link once, and a retry returns the same result', async () => {
+test('create_onboarding_draft saves a partial draft by email, sends nothing and lists what is missing', async () => {
   const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
-  const beforeAuths = await OnboardingAuth.countDocuments({ user: bob._id });
-
-  const previewResult = await call(client, 'preview_onboarding_invite', inviteArgs(bob, { userId: undefined, email: 'BOB@x.com' }));
-  assert.ok(!previewResult.isError, text(previewResult));
-  assert.ok(text(previewResult).endsWith(CONFIRM_LINE), text(previewResult));
-  const preview = previewResult.structuredContent as Structured;
-  assert.equal(preview.preview.subject, 'Bob Builder | Summer internship');
-  assert.ok(preview.preview.html.includes(PLACEHOLDER), preview.preview.html);
-  assert.ok(text(previewResult).includes(PLACEHOLDER));
-  assert.ok(preview.preview.text.includes('Bring your laptop'));
-  assert.ok(preview.preview.html.includes('<strong>your laptop</strong>'));
-  assert.deepEqual(preview.recipients.to, [{ name: 'Bob Builder', email: 'bob@x.com' }]);
-  assert.match(preview.confirmationToken, /^nksc_/);
-  assert.match(preview.expiresAt.ist, /IST$/);
-  assert.equal(await OnboardingAuth.countDocuments({ user: bob._id }), beforeAuths);
-
-  const stored = await McpConfirmation.findOne({ tokenHash: sha256(preview.confirmationToken) }).lean();
-  assert.equal(stored?.tool, 'send_onboarding_invite');
-  assert.equal(typeof (stored?.input as Structured).invite.expirationDate, 'string');
-
+  await AuditLog.deleteMany({});
   const beforeMails = mails.length;
-  const sendResult = await call(client, 'send_onboarding_invite', { confirmationToken: preview.confirmationToken });
-  assert.ok(!sendResult.isError, text(sendResult));
-  const sent = sendResult.structuredContent as Structured;
-  assert.equal(sent.sent, true);
-  assert.ok(Types.ObjectId.isValid(sent.onboardingId));
-  await waitForMails(beforeMails + 1);
-  assert.equal(mails.length, beforeMails + 1);
-
-  const auth = await OnboardingAuth.findById(sent.onboardingId).lean();
-  assert.ok(auth);
-  allKeys.push(auth.onboardingKey);
-  const mail = mails[mails.length - 1];
-  assert.ok(mail.raw.includes(auth.onboardingKey));
-  assert.ok(!mail.raw.includes(PLACEHOLDER));
-  assert.equal(auth.extraContent, 'Bring **your laptop**');
-
-  const log = await EmailLog.findOne({ type: 'onboarding-invite', onboardingAuth: auth._id }).lean();
-  assert.equal(log?.via, 'ai');
-  assert.equal(log?.mcpClientName, 'Claude');
-
-  const retry = await call(client, 'send_onboarding_invite', { confirmationToken: preview.confirmationToken });
-  assert.ok(!retry.isError, text(retry));
-  assert.deepEqual(retry.structuredContent, sendResult.structuredContent);
-  await settle();
-  assert.equal(mails.length, beforeMails + 1);
-  assert.equal(await OnboardingAuth.countDocuments({ user: bob._id }), beforeAuths + 1);
-
-  const ai = await AuditLog.findOne({ action: AuditAction.OnboardingCreated, targetId: sent.onboardingId }).lean();
-  assert.equal(ai?.meta?.via, 'ai');
-});
-
-test('empty extraContent is treated as absent and does not break the preview', async () => {
-  const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
-  const preview = await ok(client, 'preview_onboarding_invite', inviteArgs(cara, { extraContent: '', title: undefined }));
-  assert.equal(preview.preview.subject, 'Cara Carter | Complete your onboarding - NK Securities Research');
-});
-
-test('invite preview lists what it will not include, and the description says to ask first', async () => {
-  const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
-  const description = String((await client.listTools()).tools.find((tool) => tool.name === 'preview_onboarding_invite')?.description);
-  assert.match(description, /ask the user about the optional items/);
-  assert.match(description, /extra message, custom subject, CC, BCC/);
-  assert.match(description, /read out notIncluded and ask the user to confirm/);
-
-  const dashboardOnly = [
-    'No documents or attachments (attach them in the dashboard if needed)',
-    'No custom questions (set them up in the dashboard if needed)',
-    'No Google Sheet or Drive sync (set it up in the dashboard if needed)',
-  ];
-  const minimalResult = await call(client, 'preview_onboarding_invite', inviteArgs(cara, { extraContent: undefined, title: undefined }));
-  assert.ok(!minimalResult.isError, text(minimalResult));
-  const minimal = minimalResult.structuredContent as Structured;
-  assert.deepEqual(minimal.notIncluded, [
-    ...dashboardOnly,
-    'No extra message',
-    'Default subject: Cara Carter | Complete your onboarding - NK Securities Research',
-    'No CC',
+  const beforeAuths = await OnboardingAuth.countDocuments({ user: bob._id });
+  const result = await call(client, 'create_onboarding_draft', {
+    email: 'BOB@x.com',
+    company: Company.NKSR,
+    expirationDate: '2099-01-15',
+    extraContent: 'Bring **your laptop**',
+  });
+  assert.ok(!result.isError, text(result));
+  const out = result.structuredContent as Structured;
+  assert.equal(out.draft.status, 'draft');
+  assert.deepEqual(out.draft.person, { id: String(bob._id), name: 'Bob Builder', email: 'bob@x.com' });
+  assert.equal(out.draft.preparedBy, 'Olga Ops via AI (Claude)');
+  assert.equal(out.draft.extraContent, 'Bring **your laptop**');
+  assert.equal(out.draft.expiresAt.iso, '2099-01-15T18:29:59.000Z');
+  assert.deepEqual(out.missing, ['Office location', 'Department', 'Employment type']);
+  assert.deepEqual(out.notIncluded, [
+    'Custom questions and Google Sheet/Drive sync can be added by the admin when opening the draft in the dashboard',
+    'No attachments (use create_upload_link to add files)',
+    'Default subject ("<name> | Complete your onboarding - <company>")',
+    'No extra CC',
     'No BCC',
   ]);
-  assert.ok(text(minimalResult).includes('Not included (point these out and ask the user to confirm this is fine):'));
-  assert.ok(text(minimalResult).includes('- No documents or attachments (attach them in the dashboard if needed)'));
-  assert.ok(text(minimalResult).endsWith(CONFIRM_LINE));
-
-  const full = await ok(client, 'preview_onboarding_invite', inviteArgs(cara, { cc: ['hr@x.com'], bcc: ['audit@x.com'] }));
-  assert.deepEqual(full.notIncluded, dashboardOnly);
-});
-
-test('the 21st send in an hour is refused with send_quota and the token stays usable', async () => {
-  await McpUsage.deleteMany({});
-  await McpUsage.create({ key: sendKey(olga), count: 19, expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000) });
-
-  const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
-  const first = await seedAuth(cara, { inviteMessageId: '<invite-cara@nks.test>', inviteSubject: 'Cara Carter | Join us' });
-  const second = await seedAuth(dan);
-
-  const firstPreview = await call(client, 'preview_onboarding_reminder', { onboardingId: String(first._id) });
-  assert.ok(!firstPreview.isError, text(firstPreview));
-  assert.ok(text(firstPreview).endsWith(CONFIRM_LINE));
-  const firstToken = (firstPreview.structuredContent as Structured).confirmationToken;
-  assert.equal((firstPreview.structuredContent as Structured).preview.subject, 'Re: Cara Carter | Join us');
-  assert.ok((firstPreview.structuredContent as Structured).preview.html.includes(PLACEHOLDER));
-  assert.ok(text(firstPreview).includes(PLACEHOLDER));
-
-  const beforeMails = mails.length;
-  const twentieth = await call(client, 'send_onboarding_reminder', { confirmationToken: firstToken });
-  assert.ok(!twentieth.isError, text(twentieth));
-  assert.equal((twentieth.structuredContent as Structured).sent, true);
-  assert.equal((twentieth.structuredContent as Structured).remindersSent, 1);
-  await waitForMails(beforeMails + 1);
-  assert.ok(mails[mails.length - 1].raw.includes(first.onboardingKey));
-
-  const secondToken = (await ok(client, 'preview_onboarding_reminder', { onboardingId: String(second._id) })).confirmationToken;
-  const refused = await call(client, 'send_onboarding_reminder', { confirmationToken: secondToken });
-  assert.equal(refused.isError, true);
-  assert.equal(reasonOf(refused), 'send_quota');
-  await settle();
-  assert.equal(mails.length, beforeMails + 1);
-  const pending = await McpConfirmation.findOne({ tokenHash: sha256(secondToken) }).lean();
-  assert.equal(pending?.usedAt, undefined);
-
-  await McpUsage.deleteMany({});
-  const later = await call(client, 'send_onboarding_reminder', { confirmationToken: secondToken });
-  assert.ok(!later.isError, text(later));
-  await waitForMails(beforeMails + 2);
-  assert.equal(mails.length, beforeMails + 2);
-});
-
-test('reminder preview on a completed onboarding fails with the dashboard message', async () => {
-  const done = await seedAuth(bob, { completed: true });
-  const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
-  await AuditLog.deleteMany({});
-  const result = await call(client, 'preview_onboarding_reminder', { onboardingId: String(done._id) });
-  assert.equal(result.isError, true);
-  assert.equal(text(result), 'That onboarding is already complete.');
-  const entries = await AuditLog.find({ action: AuditAction.AiToolCalled }).lean();
-  assert.equal(entries.length, 1);
-  assert.equal(entries[0].meta?.tool, 'preview_onboarding_reminder');
-  assert.equal(entries[0].meta?.outcome, 'failure');
-  assert.deepEqual(Object.keys(entries[0].meta ?? {}).sort(), ['clientName', 'durationMs', 'grantId', 'outcome', 'reason', 'tool', 'via']);
-
-  await AuditLog.deleteMany({});
-  const invite = await call(client, 'preview_onboarding_invite', inviteArgs(bob, { extraContent: 'SecretExtra55', expirationDate: '2020-01-01' }));
-  assert.equal(invite.isError, true);
-  const inviteEntries = await AuditLog.find({ action: AuditAction.AiToolCalled }).lean();
-  assert.equal(inviteEntries.length, 1);
-  assert.equal(inviteEntries[0].meta?.tool, 'preview_onboarding_invite');
-  assert.equal(inviteEntries[0].meta?.outcome, 'failure');
-  assert.ok(!JSON.stringify(inviteEntries[0]).includes('SecretExtra55'));
-  assert.ok(!JSON.stringify(inviteEntries[0]).includes('2020-01-01'));
-});
-
-test('a validation failure at send time keeps the token retryable and creates nothing', async () => {
-  const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
-  const ghost = await User.create({ email: 'ghost@x.com', firstName: 'Ghost', lastName: 'User' });
-  const token = (await ok(client, 'preview_onboarding_invite', inviteArgs(ghost))).confirmationToken;
-  await User.deleteOne({ _id: ghost._id });
-
-  await McpUsage.deleteMany({});
-  await McpUsage.create({ key: sendKey(olga), count: 5, expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000) });
-  const result = await call(client, 'send_onboarding_invite', { confirmationToken: token });
-  assert.equal(result.isError, true);
-  assert.equal(text(result), 'User not found.');
-  const again = await call(client, 'send_onboarding_invite', { confirmationToken: token });
-  assert.equal(again.isError, true);
-  assert.equal(text(again), 'User not found.');
-  assert.equal((await McpUsage.findOne({ key: sendKey(olga) }).lean())?.count, 5);
-  const record = await McpConfirmation.findOne({ tokenHash: sha256(token) }).lean();
-  assert.equal(record?.usedAt, undefined);
-  assert.equal(record?.sentAt, undefined);
-  assert.equal(await OnboardingAuth.countDocuments({ user: ghost._id }), 0);
-});
-
-test('an invite the mail server refuses is rolled back and reported as invite_rolled_back, also on retry', async () => {
-  await McpUsage.deleteMany({});
-  const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
-  const token = (await ok(client, 'preview_onboarding_invite', inviteArgs(rex))).confirmationToken;
-  const beforeMails = mails.length;
-
-  const result = await call(client, 'send_onboarding_invite', { confirmationToken: token });
-  await rememberKeys(rex._id);
-  assert.equal(result.isError, true);
-  assert.equal(reasonOf(result), 'invite_rolled_back');
-  assert.equal(text(result), 'The invite email could not be sent, so no onboarding was created. You can preview again.');
-  assert.equal(await OnboardingAuth.countDocuments({ user: rex._id }), 0);
-  assert.equal(await EmailLog.countDocuments({ type: 'onboarding-invite', user: rex._id, status: EmailLogStatus.Failed }), 1);
-  const notice = await Notification.findOne({ type: 'invite_failed', user: rex._id }).lean();
-  assert.ok(notice);
-  const record = await McpConfirmation.findOne({ tokenHash: sha256(token) }).lean();
-  assert.ok(record?.usedAt);
-  assert.ok(record?.result);
-
-  const retry = await call(client, 'send_onboarding_invite', { confirmationToken: token });
-  assert.equal(retry.isError, true);
-  assert.equal(reasonOf(retry), 'invite_rolled_back');
-  assert.equal(text(retry), text(result));
+  assert.match(text(result), /Nothing was sent/);
+  assert.match(text(result), /Register Onboarding page/);
   await settle();
   assert.equal(mails.length, beforeMails);
-  assert.equal(await EmailLog.countDocuments({ type: 'onboarding-invite', user: rex._id }), 1);
-
-  const fresh = await ok(client, 'preview_onboarding_invite', inviteArgs(rex));
-  assert.ok(fresh.confirmationToken);
-  assert.notEqual(fresh.confirmationToken, token);
-  const second = await call(client, 'send_onboarding_invite', { confirmationToken: fresh.confirmationToken });
-  assert.equal(reasonOf(second), 'invite_rolled_back');
-  assert.equal(await EmailLog.countDocuments({ type: 'onboarding-invite', user: rex._id }), 2);
+  assert.equal(await OnboardingAuth.countDocuments({ user: bob._id }), beforeAuths);
+  const stored = await OnboardingDraft.findById(out.draft.id).lean();
+  assert.equal(stored?.createdVia, 'ai');
+  assert.equal(stored?.mcpClientName, 'Claude');
+  assert.equal(String(stored?.mcpGrant), String(olgaGrant._id));
+  const created = await AuditLog.findOne({ action: AuditAction.OnboardingDraftCreated, targetId: out.draft.id }).lean();
+  assert.equal(created?.meta?.via, 'ai');
+  const toolAudit = await AuditLog.findOne({ action: AuditAction.AiToolCalled, 'meta.tool': 'create_onboarding_draft' }).lean();
+  assert.equal(toolAudit?.meta?.outcome, 'success');
+  assert.ok(!JSON.stringify(toolAudit).includes('your laptop'));
 });
 
-test('the REST invite failure keeps its message and has no reason', async () => {
-  const { InviteNotSentError } = await import('../../src/services/admin/onboarding.service');
-  for (const rolledBack of [true, false]) {
-    const err = new InviteNotSentError(rolledBack);
-    assert.equal(err.status, 502);
-    assert.equal(err.reason, undefined);
-    assert.equal(err.extra, undefined);
-    assert.equal(err.message, 'The invite email could not be sent, so the onboarding was not created. Please try again.');
-  }
-});
-
-test('an invite whose rollback also fails stays outcome_unknown', async () => {
-  await McpUsage.deleteMany({});
+test('update and delete work only on the AI\'s own drafts for the same admin', async () => {
   const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
-  const token = (await ok(client, 'preview_onboarding_invite', inviteArgs(rex))).confirmationToken;
-  const original = OnboardingAuth.deleteOne;
-  (OnboardingAuth as unknown as { deleteOne: () => Promise<never> }).deleteOne = () => Promise.reject(new Error('db down'));
-  try {
-    const result = await call(client, 'send_onboarding_invite', { confirmationToken: token });
-    assert.equal(reasonOf(result), 'outcome_unknown');
-    const retry = await call(client, 'send_onboarding_invite', { confirmationToken: token });
-    assert.equal(reasonOf(retry), 'outcome_unknown');
-  } finally {
-    OnboardingAuth.deleteOne = original;
-    await rememberKeys(rex._id);
-    await OnboardingAuth.deleteMany({ user: rex._id });
+  const mine = (await ok(client, 'create_onboarding_draft', { userId: String(cara._id), cc: ['hr@x.com'] })).draft;
+  const updated = await ok(client, 'update_onboarding_draft', {
+    draftId: mine.id,
+    location: OfficeLocation.Dubai,
+    department: Department.Business,
+    employmentType: EmploymentType.Intern,
+    title: 'Welcome',
+    cc: [],
+  });
+  assert.equal(updated.draft.location, OfficeLocation.Dubai);
+  assert.equal(updated.draft.title, 'Welcome');
+  assert.deepEqual(updated.draft.cc, []);
+  assert.deepEqual(updated.missing, ['Company', 'Link expiry date']);
+
+  const dashboardDraft = await OnboardingDraft.create({ user: cara._id, createdBy: olga._id, createdVia: 'dashboard' });
+  const veraDraft = await OnboardingDraft.create({ user: cara._id, createdBy: vera._id, createdVia: 'ai', mcpClientName: 'ChatGPT' });
+  for (const draft of [dashboardDraft, veraDraft]) {
+    const refused = await call(client, 'update_onboarding_draft', { draftId: String(draft._id), title: 'x' });
+    assert.equal(refused.isError, true);
+    assert.equal(reasonOf(refused), 'draft_not_editable');
+    const notDeleted = await call(client, 'delete_onboarding_draft', { draftId: String(draft._id) });
+    assert.equal(reasonOf(notDeleted), 'draft_not_editable');
   }
+  const sent = await OnboardingDraft.create({ user: cara._id, createdBy: olga._id, createdVia: 'ai', status: 'sent', sentAt: new Date() });
+  assert.equal(reasonOf(await call(client, 'update_onboarding_draft', { draftId: String(sent._id), title: 'x' })), 'draft_sent');
+
+  const deleted = await ok(client, 'delete_onboarding_draft', { draftId: mine.id });
+  assert.deepEqual(deleted, { id: mine.id, deleted: true });
+  assert.equal(await OnboardingDraft.countDocuments({ _id: mine.id }), 0);
+  assert.equal(await OnboardingDraft.countDocuments({ _id: dashboardDraft._id }), 1);
+});
+
+test('list_onboarding_drafts shows who prepared each draft and is open to onboarding viewers', async () => {
+  await OnboardingDraft.deleteMany({});
+  await OnboardingDraft.create({ user: dan._id, createdBy: olga._id, createdVia: 'dashboard', company: Company.NKSR });
+  const aiDraft = await OnboardingDraft.create({ user: bob._id, createdBy: olga._id, createdVia: 'ai', mcpClientName: 'Claude' });
+  await OnboardingDraft.create({ user: cara._id, createdBy: olga._id, createdVia: 'ai', mcpClientName: 'Claude', status: 'sent', sentAt: new Date() });
+
+  const viewer = await connect(veraGrant, ['admin.read', 'admin.write']);
+  const listed = await ok(viewer, 'list_onboarding_drafts', {});
+  assert.equal(listed.total, 2);
+  assert.deepEqual(listed.drafts.map((draft: Structured) => draft.preparedBy).sort(), ['Olga Ops', 'Olga Ops via AI (Claude)']);
+  const entry = listed.drafts.find((draft: Structured) => draft.id === String(aiDraft._id));
+  assert.equal(entry.person.email, 'bob@x.com');
+  assert.equal(entry.extraContent, undefined);
+  assert.ok(entry.missing.includes('Company'));
+  const sentOnly = await ok(viewer, 'list_onboarding_drafts', { status: 'sent' });
+  assert.equal(sentOnly.total, 1);
+  assert.equal(sentOnly.drafts[0].status, 'sent');
+});
+
+test('list_onboardings and get_onboarding_progress report reminder counts and the last reminder time', async () => {
+  const last = new Date('2026-12-28T04:00:00Z');
+  const auth = await seedAuth(dan, { reminderCount: 2, lastReminderAt: last, location: OfficeLocation.Singapore });
+  const client = await connect(olgaGrant, ['admin.read']);
+  const listed = await ok(client, 'list_onboardings', { location: OfficeLocation.Singapore });
+  const item = listed.onboardings.find((entry: Structured) => entry.id === String(auth._id));
+  assert.equal(item.reminderCount, 2);
+  assert.equal(item.lastReminderAt.iso, last.toISOString());
+  assert.match(item.lastReminderAt.ist, /9:30 AM IST$/);
+  const progress = await ok(client, 'get_onboarding_progress', { onboardingId: String(auth._id) });
+  assert.equal(progress.reminderCount, 2);
+  assert.equal(progress.lastReminderAt.iso, last.toISOString());
+  const fresh = await seedAuth(bob, { location: OfficeLocation.Singapore });
+  const freshItem = (await ok(client, 'list_onboardings', { location: OfficeLocation.Singapore })).onboardings.find(
+    (entry: Structured) => entry.id === String(fresh._id),
+  );
+  assert.equal(freshItem.reminderCount, 0);
+  assert.equal(freshItem.lastReminderAt, undefined);
 });
 
 test('list_notifications caps long messages and mark_notifications_read needs 1 to 100 ids', async () => {

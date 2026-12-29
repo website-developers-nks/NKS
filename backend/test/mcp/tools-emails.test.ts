@@ -810,7 +810,7 @@ test('prompts follow the caller\'s tools', async () => {
 
   const full = await connect(olgaGrant);
   const all = (await full.listPrompts()).prompts.map((prompt) => prompt.name).sort();
-  assert.deepEqual(all, ['email_group', 'onboarding_status_report', 'remind_pending_onboardings', 'reply_to_group_email']);
+  assert.deepEqual(all, ['email_group', 'onboarding_status_report', 'pending_onboardings_report', 'reply_to_group_email']);
 
   const groupId = String(new Types.ObjectId());
   const prompt = await emailer.getPrompt({ name: 'email_group', arguments: { groupId } });
@@ -825,6 +825,14 @@ test('prompts follow the caller\'s tools', async () => {
   const reportText = report.messages[0].content.type === 'text' ? report.messages[0].content.text : '';
   assert.match(reportText, /list_onboardings/);
   assert.match(reportText, /tech/);
+
+  const pending = await full.getPrompt({ name: 'pending_onboardings_report', arguments: {} });
+  const pendingText = pending.messages[0].content.type === 'text' ? pending.messages[0].content.text : '';
+  assert.match(pendingText, /reminderCount/);
+  assert.match(pendingText, /lastReminderAt/);
+  assert.match(pendingText, /9:30 AM IST/);
+  assert.match(pendingText, /Remind/);
+  assert.doesNotMatch(pendingText, /preview_onboarding_reminder|send_onboarding_reminder/);
 
   const readOnly = await connect(emmaGrant, ['admin.read']);
   const readable = await readOnly.listPrompts().then((r) => r.prompts.map((p) => p.name)).catch(() => []);

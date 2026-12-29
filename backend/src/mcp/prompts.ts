@@ -85,28 +85,22 @@ export const promptDefinitions: PromptDefinition[] = [
       ].join('\n'),
   },
   {
-    name: 'remind_pending_onboardings',
-    title: 'Remind pending onboardings',
-    description: 'List pending onboardings and send reminders one by one, or one group email to just those people.',
-    requires: ['list_onboardings', 'preview_onboarding_reminder', 'send_onboarding_reminder'],
+    name: 'pending_onboardings_report',
+    title: 'Pending onboardings report',
+    description: 'Report who has not finished their onboarding, how long they have been idle and how many reminders they already had.',
+    requires: ['list_onboardings'],
     args: { groupId: optionalGroupId },
-    build: (args, available) => {
-      const groupOption = available.has('preview_group_email') && available.has('send_group_email') && args.groupId
-        ? `Alternatively, if I prefer one message, call preview_group_email for group ${args.groupId} with mode separate and onlyMembers set to the user ids of the pending people, show me the preview, and call send_group_email only after I confirm.`
-        : '';
-      return [
-        'Help me remind people who have not finished their onboarding.',
+    build: (args) =>
+      [
+        'Write a report of the onboardings that are still pending.',
         args.groupId ? `Only members of the user group with id ${args.groupId} (pass groupId to list_onboardings).` : 'Cover all pending onboardings.',
         'Steps:',
-        '1. Call list_onboardings with status pending (page through with cursor). Show me who has not started and who is in progress, with expiry dates in IST and how many reminders they already had.',
-        '2. Ask me whom to remind.',
-        '3. For each chosen person, call preview_onboarding_reminder with their onboarding id, show me the preview, and call send_onboarding_reminder with that token only after I confirm. Do them one at a time.',
-        groupOption,
-        CONFIRM_RULE,
-      ]
-        .filter(Boolean)
-        .join('\n');
-    },
+        '1. Call list_onboardings with status pending (page through with cursor until nextCursor is absent).',
+        '2. For each person show: name and email, started or not started, idle days (from lastActivityAt, or from createdAt if they have not started), reminderCount, lastReminderAt in IST and the link expiry in IST.',
+        '3. Group them into not started and in progress, and point out links that expire within the next 3 days.',
+        'End by noting that a daily job (9:30 AM IST) already reminds people who have been idle for a day, and that an admin can press Remind on the Onboardings page of the dashboard to send one now.',
+        'This is a report only: do not send anything. You cannot send reminders.',
+      ].join('\n'),
   },
 ];
 

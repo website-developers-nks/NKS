@@ -2,7 +2,6 @@ import { Types } from 'mongoose';
 import { OnboardingAuth, Company, IOnboardingAuth } from '../db/models/onboarding-auth.model';
 import { IUser } from '../db/models/user.model';
 import { getEmailEngineByCompany, getSenderByCompany } from '../email';
-import type { EmailLogContext } from '../email/email.engine';
 import { OnboardingReminderEmail } from '../email/emails/onboarding-reminder.email';
 import { getCompanyName } from '../email/base.email';
 import { buildCc, defaultOnboardingCc } from '../lib/email-recipients';
@@ -105,17 +104,13 @@ export function buildReminderEmail(auth: IOnboardingAuth, onboardingUrl: string)
   );
 }
 
-export async function sendReminderFor(
-  auth: IOnboardingAuth,
-  now: Date = new Date(),
-  logContext: Pick<EmailLogContext, 'via' | 'mcpClientName'> = {},
-): Promise<void> {
+export async function sendReminderFor(auth: IOnboardingAuth, now: Date = new Date()): Promise<void> {
   const email = buildReminderEmail(auth, onboardingUrlFor(auth.company, auth.onboardingKey));
   const user = auth.user as IUser;
 
   await getEmailEngineByCompany(auth.company).send(
     email,
-    { onboardingAuth: auth._id as Types.ObjectId, user: user._id as Types.ObjectId, ...logContext },
+    { onboardingAuth: auth._id as Types.ObjectId, user: user._id as Types.ObjectId },
   );
 
   await markReminded(auth, now, true);

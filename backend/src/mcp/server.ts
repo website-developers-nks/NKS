@@ -20,10 +20,11 @@ function adminName(ctx: McpContext): string {
 export function buildInstructions(ctx: McpContext): string {
   return [
     `You are acting for ${adminName(ctx)} on the NK Securities admin dashboard. Every action is logged under their name, marked as done through ${ctx.clientName}.`,
-    'Before any email, invite or reminder: call the matching preview_* tool, show the preview to the user, and only call the send tool after the user explicitly agrees. Never invent the confirmation.',
+    'Before any email: call the matching preview_* tool, show the preview to the user, and only call the send tool after the user explicitly agrees. Never invent the confirmation.',
+    'You cannot send onboarding invites or reminders. Prepare onboardings with create_onboarding_draft; an admin reviews and sends drafts on the Register Onboarding page. Reminders go out automatically every day and from the dashboard Remind button.',
     'Before any preview, ask the user about the optional items listed in that preview tool\'s description (unless they already said); when showing the preview, read out its notIncluded list (e.g. "no documents attached") and get an explicit yes that this is fine before sending.',
     'Onboarding answers and documents are not available here; send the user to the dashboard for them.',
-    'Attachments must be added in the dashboard.',
+    'To attach documents, call create_upload_link and give the link to the user; after they upload, list_upload_link_files gives the attachmentIds to pass to a preview or draft tool.',
     'Use search_users or get_user_group to resolve names to ids before acting.',
     'Only the tools this admin may use are listed. If a tool is missing, their permission group or this connection does not allow it.',
   ].join('\n');

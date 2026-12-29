@@ -32,6 +32,7 @@ import { McpUsage } from '../../src/db/models/mcp-usage.model';
 import { McpConfirmation } from '../../src/db/models/mcp-confirmation.model';
 import { RateLimitHit } from '../../src/db/models/rate-limit-hit.model';
 import { McpUploadLink } from '../../src/db/models/mcp-upload-link.model';
+import { OnboardingDraft } from '../../src/db/models/onboarding-draft.model';
 import { AuditLog, AuditAction, AuditCategory } from '../../src/db/models/audit-log.model';
 import { ExtraFieldType } from '../../src/lib/extra-fields';
 import { getMcpConfig } from '../../src/mcp/config';
@@ -154,6 +155,7 @@ before(async () => {
     McpUsage.init(),
     McpConfirmation.init(),
     McpUploadLink.init(),
+    OnboardingDraft.init(),
     RateLimitHit.init(),
   ]);
 
@@ -392,7 +394,7 @@ test('no read or preview tool returns answers, document names, keys, OTPs or pas
   await call(client, 'search_audit_logs', { category: AuditCategory.Document });
   await call(client, 'search_audit_logs', { targetId: String(auth._id) });
 
-  const invite = await call(client, 'preview_onboarding_invite', {
+  const draft = await call(client, 'create_onboarding_draft', {
     userId: String(tia._id),
     company: Company.NKSR,
     location: OfficeLocation.Gurugram,
@@ -402,8 +404,8 @@ test('no read or preview tool returns answers, document names, keys, OTPs or pas
     title: 'Summer internship',
     extraContent: 'Bring your laptop',
   });
-  assert.match(invite.confirmationToken, /^nksc_/);
-  await call(client, 'preview_onboarding_reminder', { onboardingId: String(auth._id) });
+  assert.equal(draft.draft.status, 'draft');
+  await call(client, 'list_onboarding_drafts', {});
   const link = await call(client, 'create_upload_link', { purpose: 'Privacy check' });
   issued.push(link.url.split('#')[1]);
   await call(client, 'list_upload_link_files', { uploadLinkId: link.uploadLinkId });
@@ -435,7 +437,7 @@ test('no read or preview tool returns answers, document names, keys, OTPs or pas
 
   for (const name of [...readTools, ...previewTools]) assert.ok(checked.has(name), `${name} was not exercised`);
   assert.ok(readTools.length >= 13, `expected every read tool, got ${readTools.join(', ')}`);
-  assert.equal(previewTools.length, 4);
+  assert.deepEqual(previewTools, ['preview_email_to_user', 'preview_group_email']);
 
   const prompts = (await client.listPrompts()).prompts;
   for (const prompt of prompts) {

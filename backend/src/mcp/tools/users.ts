@@ -143,7 +143,7 @@ export const createUserTool = defineTool({
     'Add a new non-admin person (for example a new joiner) to the dashboard so they can be put in groups, emailed or invited to onboarding.',
     'No email is sent. Admin accounts cannot be created here; that stays in the dashboard.',
     'Check with search_users first: if the email already exists this fails and tells you the existing user id.',
-    'Returns the new user with its id. Related: add_group_members, preview_onboarding_invite.',
+    'Returns the new user with its id. Related: add_group_members, create_onboarding_draft.',
   ].join(' '),
   scope: 'admin.write',
   anyOf: [Permission.ManageUsers],

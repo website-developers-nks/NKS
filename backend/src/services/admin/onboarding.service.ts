@@ -550,10 +550,6 @@ async function prepareInvite(actor: AdminActor, input: InviteInput, attachmentId
   return JSON.parse(JSON.stringify(prepared)) as PreparedInvite;
 }
 
-export function prepareOnboardingInvite(actor: AdminActor, input: InviteInput): Promise<PreparedInvite> {
-  return prepareInvite(actor, input, undefined);
-}
-
 export function prepareOnboardingInviteWithAttachments(
   actor: AdminActor,
   input: InviteInput,
@@ -759,23 +755,12 @@ export async function prepareReminder(actor: AdminActor, input: { onboardingId: 
 export async function sendOnboardingReminder(
   actor: AdminActor,
   prepared: PreparedReminder,
-  meta: SendMeta = {},
-  hooks: SendHooks = {},
 ): Promise<{ id: string; sent: boolean; lastReminderAt: Date | null; reminderCount: number }> {
   assertPermission(actor, Permission.ManageOnboardings);
   const auth = await loadRemindable(prepared.onboardingId);
 
-  if (hooks.beforeIrreversible) {
-    try {
-      buildReminderEmail(auth, ONBOARDING_LINK_PLACEHOLDER);
-    } catch (err) {
-      throw new ServiceError(502, (err as Error).message);
-    }
-    await hooks.beforeIrreversible();
-  }
-
   try {
-    await sendReminderFor(auth, new Date(), viaContext(meta));
+    await sendReminderFor(auth, new Date());
   } catch (err) {
     console.error('[admin/onboardings/:id/remind] send failed', err);
     throw new ServiceError(502, (err as Error).message || "The reminder couldn't be sent.");
@@ -802,14 +787,4 @@ export async function sendOnboardingReminder(
     lastReminderAt: updated?.lastReminderAt ?? null,
     reminderCount: updated?.reminderCount ?? 0,
   };
-}
-
-export async function executeReminder(
-  actor: AdminActor,
-  prepared: PreparedReminder,
-  meta: SendMeta = {},
-  hooks: SendHooks = {},
-): Promise<{ onboardingId: string; sent: boolean; remindersSent: number }> {
-  const result = await sendOnboardingReminder(actor, prepared, meta, hooks);
-  return { onboardingId: result.id, sent: result.sent, remindersSent: result.reminderCount };
 }

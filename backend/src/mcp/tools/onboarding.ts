@@ -1,32 +1,15 @@
 import { z } from 'zod';
 import { Permission } from '../../db/models/permission-group.model';
 import { Company, Department, EmploymentType, OfficeLocation } from '../../db/models/onboarding-auth.model';
-import { RenderedEmail } from '../../services/admin/emails.service';
 import * as onboardingService from '../../services/admin/onboarding.service';
-import { ServiceError } from '../../services/admin/actor';
-import {
-  InviteNotSentError,
-  ONBOARDING_LINK_PLACEHOLDER,
-  OnboardingListItem,
-  PreparedInvite,
-  PreparedReminder,
-} from '../../services/admin/onboarding.service';
-import { SettledFailure, consumeConfirmation, createConfirmation } from '../confirmations';
+import { OnboardingListItem } from '../../services/admin/onboarding.service';
+import * as draftsService from '../../services/admin/onboarding-drafts.service';
+import { DraftInput, DraftView } from '../../services/admin/onboarding-drafts.service';
 import { McpContext } from '../context';
-import { consumeSendQuota } from '../limits';
 import { ToolDef, defineTool } from '../tool-registry';
 import {
-  CONFIRM_LINE,
   DATE_FILTER,
-  PREVIEW_ANNOTATIONS,
   READ_ONLY,
-  SEND_ANNOTATIONS,
-  askOptionalFirst,
-  confirmationShape,
-  notIncludedLines,
-  notIncludedShape,
-  sendMeta,
-  sendRules,
   cursor,
   dateFilter,
   dateIST,
@@ -38,22 +21,21 @@ import {
   toDateIST,
   userRef,
 } from './common';
-
-export const INVITE_ROLLED_BACK_MESSAGE = 'The invite email could not be sent, so no onboarding was created. You can preview again.';
+import { NO_ATTACHMENTS_LINE, attachedFilesOutput, attachmentIdsInput, sizeText } from './uploads';
 
 export const onboardingToolDeps = {
   listOnboardings: onboardingService.listOnboardings,
   getOnboardingProgress: onboardingService.getOnboardingProgress,
-  prepareOnboardingInvite: onboardingService.prepareOnboardingInvite,
-  executeOnboardingInvite: onboardingService.executeOnboardingInvite,
-  prepareReminder: onboardingService.prepareReminder,
-  executeReminder: onboardingService.executeReminder,
-  consumeSendQuota,
+  createDraft: draftsService.createDraft,
+  updateDraft: draftsService.updateDraft,
+  deleteDraft: draftsService.deleteDraft,
+  listDrafts: draftsService.listDrafts,
 };
 
 const LIST_PERMISSIONS = [Permission.ViewOnboardingList, Permission.ViewOnboardingResults, Permission.ManageOnboardings];
 const PROGRESS_PERMISSIONS = [Permission.ViewOnboardingList, Permission.ViewOnboardingResults];
 const MANAGE = [Permission.ManageOnboardings];
+const DRAFT_READ = [Permission.ManageOnboardings, Permission.ViewOnboardingList];
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -63,58 +45,9 @@ const statusEnum = z.enum(['pending', 'completed', 'expired']);
 
 const person = z.object({ id: z.string(), name: z.string(), email: z.string() });
 
-const recipientsOutput = z.object({
-  to: z.array(z.object({ name: z.string(), email: z.string() })),
-  cc: z.array(z.string()),
-  bcc: z.array(z.string()),
-});
-
-const previewOutput = z.object({
-  subject: z.string(),
-  text: z.string().describe('Plain-text part exactly as it will be sent. The link itself is in the HTML part (a button).'),
-  html: z.string().describe('HTML body exactly as it will be sent, with the link shown as [personal onboarding link].'),
-  inReplyTo: z.string().optional().describe('Message-ID of the invite this reminder replies to, when it is threaded.'),
-});
-
-const SEND_RULES = sendRules('the onboardings list and sent emails in the dashboard');
-
-const sendAnnotations = SEND_ANNOTATIONS;
-const previewAnnotations = PREVIEW_ANNOTATIONS;
-
 function personText(entry: { name: string; email: string } | null): string {
   if (!entry) return '(person deleted)';
   return entry.name ? `${entry.name} <${entry.email}>` : entry.email;
-}
-
-function recipientsOf(rendered: RenderedEmail) {
-  return {
-    to: rendered.to.map((entry) => ({ name: entry.name ?? '', email: entry.address })),
-    cc: rendered.cc,
-    bcc: rendered.bcc,
-  };
-}
-
-function previewOf(rendered: RenderedEmail) {
-  const out: Record<string, unknown> = { subject: rendered.subject, text: rendered.text, html: rendered.html };
-  if (rendered.inReplyTo) out.inReplyTo = rendered.inReplyTo;
-  return out;
-}
-
-function previewSummary(heading: string, rendered: RenderedEmail, expiresAt: Date, extra: string[] = []): string {
-  const recipients = recipientsOf(rendered);
-  const lines = [
-    heading,
-    `Subject: ${rendered.subject}`,
-    `To: ${recipients.to.map((entry) => (entry.name ? `${entry.name} <${entry.email}>` : entry.email)).join(', ')}`,
-  ];
-  if (recipients.cc.length) lines.push(`Cc: ${recipients.cc.join(', ')}`);
-  if (recipients.bcc.length) lines.push(`Bcc: ${recipients.bcc.join(', ')}`);
-  lines.push(...extra);
-  lines.push(`The personal onboarding link is shown as ${ONBOARDING_LINK_PLACEHOLDER}; the real link is put in only when it is sent.`);
-  lines.push('--- Email text ---', rendered.text.trim(), '--- End of email ---');
-  lines.push(`The confirmation token expires at ${toDateIST(expiresAt).ist}.`);
-  lines.push(CONFIRM_LINE);
-  return lines.join('\n');
 }
 
 function onboardingItemOut(item: OnboardingListItem) {
@@ -129,8 +62,10 @@ function onboardingItemOut(item: OnboardingListItem) {
     filledFields: item.filledFields,
     createdAt: toDateIST(item.createdAt),
     expiresAt: maybeDateIST(item.expiresAt),
+    reminderCount: item.reminderCount,
   };
   if (item.lastActivityAt) out.lastActivityAt = toDateIST(item.lastActivityAt);
+  if (item.lastReminderAt) out.lastReminderAt = toDateIST(item.lastReminderAt);
   if (item.submittedAt) out.submittedAt = toDateIST(item.submittedAt);
   return out;
 }
@@ -158,11 +93,12 @@ export const listOnboardingsTool = defineTool({
   description: [
     'List onboarding invites (the personal forms new joiners fill in) newest first, with filters.',
     'status is pending (open, not submitted), completed (submitted) or expired (past its expiry or expired by an admin), as in the dashboard.',
-    'started tells whether the person has opened and begun the form; use status pending with started false to find people who have not begun, e.g. before sending reminders.',
+    'started tells whether the person has opened and begun the form; use status pending with started false to find people who have not begun.',
     'createdAfter and createdBefore take a date (YYYY-MM-DD, read as a whole day in India Standard Time (IST): createdAfter from 00:00 IST, createdBefore up to the end of that day IST)',
     'or a date-time with an offset (Z or +05:30).',
-    'Returns id, person, status, started, department, location, employment type, number of filled fields, created, last activity, expiry and submitted time. Answers and documents are never returned.',
-    'Related: get_onboarding_progress for which fields are done, preview_onboarding_reminder to nudge someone.',
+    'Returns id, person, status, started, department, location, employment type, number of filled fields, created, last activity, expiry, submitted time, reminderCount and lastReminderAt. Answers and documents are never returned.',
+    'Reminders are sent automatically every day at 9:30 AM IST to people who have been idle for a day, and admins can press Remind in the dashboard; you cannot send reminders.',
+    'Related: get_onboarding_progress for which fields are done.',
   ].join(' '),
   scope: 'admin.read',
   anyOf: LIST_PERMISSIONS,
@@ -193,6 +129,8 @@ export const listOnboardingsTool = defineTool({
         expiresAt: dateIST.nullable(),
         lastActivityAt: dateIST.optional().describe('Last time the person worked on the form. Absent if not started.'),
         submittedAt: dateIST.optional().describe('When the form was submitted. Absent if not submitted.'),
+        reminderCount: z.number().int().describe('Reminder emails sent so far (daily automatic job and dashboard Remind button).'),
+        lastReminderAt: dateIST.optional().describe('When the last reminder went out. Absent if none was sent.'),
       }),
     ),
     total: z.number().int().describe('Matches across all pages.'),
@@ -204,7 +142,7 @@ export const listOnboardingsTool = defineTool({
     const result = await onboardingToolDeps.listOnboardings(ctx.actor, input);
     const lines = result.items.map(
       (item) =>
-        `- ${personText(item.person)}: ${item.status}${item.status === 'pending' ? (item.started ? ', started' : ', not started') : ''}, ${item.filledFields} field(s) filled (id ${item.id})`,
+        `- ${personText(item.person)}: ${item.status}${item.status === 'pending' ? (item.started ? ', started' : ', not started') : ''}, ${item.filledFields} field(s) filled, ${item.reminderCount} reminder(s)${item.lastReminderAt ? `, last ${toDateIST(item.lastReminderAt).ist}` : ''} (id ${item.id})`,
     );
     const summary = result.items.length
       ? `Found ${result.total} onboarding(s); showing ${result.items.length}:\n${lines.join('\n')}${moreHint(result.nextCursor)}`
@@ -222,8 +160,8 @@ export const getOnboardingProgressTool = defineTool({
   title: 'Get onboarding progress',
   description: [
     'Show how far one person has got with their onboarding form: the labels of the fields they have filled, the custom questions still missing,',
-    'status, whether they started, last activity, expiry and how many reminders were sent. The answers themselves are never returned; send the user to the dashboard for those.',
-    'Use list_onboardings to find the onboarding id. Related: preview_onboarding_reminder.',
+    'status, whether they started, last activity, expiry, how many reminders were sent and when the last one went out. The answers themselves are never returned; send the user to the dashboard for those.',
+    'Use list_onboardings to find the onboarding id. You cannot send reminders: the daily job does it automatically and admins can press Remind in the dashboard.',
   ].join(' '),
   scope: 'admin.read',
   anyOf: PROGRESS_PERMISSIONS,
@@ -238,7 +176,9 @@ export const getOnboardingProgressTool = defineTool({
     customFields: z.array(z.string()).describe('Labels of all custom questions on this onboarding.'),
     lastActivityAt: dateIST.optional(),
     expiresAt: dateIST.nullable(),
-    remindersSent: z.number().int(),
+    remindersSent: z.number().int().describe('Same as reminderCount.'),
+    reminderCount: z.number().int().describe('Reminder emails sent so far.'),
+    lastReminderAt: dateIST.optional().describe('When the last reminder went out. Absent if none was sent.'),
   },
   annotations: READ_ONLY,
   audit: 'personal-data',
@@ -254,278 +194,294 @@ export const getOnboardingProgressTool = defineTool({
       customFields: progress.customFields,
       expiresAt: maybeDateIST(progress.expiresAt),
       remindersSent: progress.remindersSent,
+      reminderCount: progress.remindersSent,
     };
     if (progress.lastActivityAt) structured.lastActivityAt = toDateIST(progress.lastActivityAt);
+    if (progress.lastReminderAt) structured.lastReminderAt = toDateIST(progress.lastReminderAt);
     const lines = [
       `${personText(progress.person)}: ${progress.status}, ${progress.started ? 'started' : 'not started'}.`,
       `Filled (${progress.filled.length}): ${progress.filled.join(', ') || 'nothing yet'}`,
       `Missing custom questions: ${progress.missing.join(', ') || 'none'}`,
-      `Reminders sent: ${progress.remindersSent}`,
+      `Reminders sent: ${progress.remindersSent}${progress.lastReminderAt ? ` (last ${toDateIST(progress.lastReminderAt).ist})` : ''}`,
     ];
     if (progress.expiresAt) lines.push(`Expires: ${toDateIST(progress.expiresAt).ist}`);
     return { structured, summary: lines.join('\n'), targetIds: [progress.id] };
   },
 });
 
-function inviteNotIncluded(prepared: PreparedInvite): string[] {
-  const items = [
-    'No documents or attachments (attach them in the dashboard if needed)',
-    'No custom questions (set them up in the dashboard if needed)',
-    'No Google Sheet or Drive sync (set it up in the dashboard if needed)',
-  ];
-  if (!prepared.invite.extraContentMarkdown?.trim() && !prepared.invite.extraContentHtml?.trim()) items.push('No extra message');
-  if (!prepared.invite.title?.trim()) items.push(`Default subject: ${prepared.rendered.subject}`);
-  if (!prepared.rendered.cc.length) items.push('No CC');
-  if (!prepared.rendered.bcc.length) items.push('No BCC');
+
+const AI_CANNOT_SEND =
+  'You cannot send onboarding invites: you only prepare drafts. An admin reviews each draft on the Register Onboarding page of the dashboard and sends it from there (one at a time, or several selected at once).';
+
+const DASHBOARD_EXTRAS = 'Custom questions and Google Sheet/Drive sync can be added by the admin when opening the draft in the dashboard';
+
+const draftStatusEnum = z.enum(['draft', 'sent']);
+
+const addressList = (what: string) =>
+  z.array(z.email().max(254)).max(20).optional().describe(`${what} email addresses (at most 20). An empty list removes them.`);
+
+const draftFields = {
+  company: z
+    .enum(Company)
+    .optional()
+    .describe('Hiring company: "nksecurities" (NK Securities Research, India) or "nk securities research & tech" (Dubai).'),
+  location: z.enum(OfficeLocation).optional().describe('Office: gurugram, gift_city, dubai or singapore.'),
+  department: z.enum(Department).optional().describe('tech or business.'),
+  employmentType: z.enum(EmploymentType).optional().describe('full_time or intern.'),
+  expirationDate: z
+    .string()
+    .regex(DATE_FILTER, 'Use a date like 2027-01-15 or a date-time with an offset like 2027-01-15T18:00:00+05:30.')
+    .optional()
+    .describe('When the onboarding link stops working. A plain date means the end of that day in IST (23:59:59). It must still be in the future when the admin sends the draft.'),
+  title: z.string().trim().max(200).optional().describe('Custom subject after the person\'s name. Default "Complete your onboarding - <company>". Empty text removes it.'),
+  extraContent: z.string().max(20000).optional().describe('Optional extra message in Markdown, shown in the email above the link. Empty text removes it.'),
+  cc: addressList('Extra CC'),
+  bcc: addressList('BCC'),
+  attachmentIds: attachmentIdsInput,
+};
+
+const draftOutput = z.object({
+  id: z.string(),
+  status: draftStatusEnum,
+  person: person.nullable().describe('The new joiner; null if their account was deleted.'),
+  company: z.string().nullable(),
+  location: z.string().nullable(),
+  department: z.string().nullable(),
+  employmentType: z.string().nullable(),
+  expiresAt: dateIST.nullable().describe('When the onboarding link would stop working.'),
+  title: z.string().nullable(),
+  extraContent: z.string().nullable().optional().describe('The extra message in Markdown, if any.'),
+  hasExtraMessage: z.boolean(),
+  cc: z.array(z.string()),
+  bcc: z.array(z.string()),
+  attachments: attachedFilesOutput,
+  hasCustomQuestions: z.boolean(),
+  hasSheetOrDriveSync: z.boolean(),
+  preparedBy: z.string().describe('"<admin>" or "<admin> via AI (<client>)".'),
+  createdVia: z.enum(['dashboard', 'ai']),
+  createdAt: dateIST,
+  sentAt: dateIST.nullable(),
+  sentOnboardingId: z.string().nullable(),
+  missing: z.array(z.string()).describe('Fields still needed before an admin can send it.'),
+});
+
+const draftMissingShape = {
+  missing: z.array(z.string()).describe('Fields still needed before the draft can be sent. Ask the user for them or tell them the admin must fill them in.'),
+};
+
+const draftNotIncludedShape = {
+  notIncluded: z.array(z.string()).describe('Plain sentences naming what this draft does not include. Read them out to the user.'),
+};
+
+function preparedBy(view: DraftView): string {
+  const name = view.createdBy ? view.createdBy.name || view.createdBy.email : 'Unknown admin';
+  return view.createdVia === 'ai' ? `${name} via AI (${view.mcpClientName ?? 'unknown app'})` : name;
+}
+
+function draftOut(view: DraftView, withContent: boolean) {
+  const out: Record<string, unknown> = {
+    id: view.id,
+    status: view.status,
+    person: view.person,
+    company: view.company,
+    location: view.location,
+    department: view.department,
+    employmentType: view.employmentType,
+    expiresAt: maybeDateIST(view.expirationDate),
+    title: view.title,
+    hasExtraMessage: Boolean(view.extraContentMarkdown?.trim() || view.extraContent?.trim()),
+    cc: view.cc,
+    bcc: view.bcc,
+    attachments: view.attachments.map((file) => ({ attachmentId: file.id, name: file.originalName, size: file.sizeBytes })),
+    hasCustomQuestions: view.extraFields.length > 0,
+    hasSheetOrDriveSync: Boolean(view.sheetId || view.driveId),
+    preparedBy: preparedBy(view),
+    createdVia: view.createdVia,
+    createdAt: toDateIST(view.createdAt),
+    sentAt: maybeDateIST(view.sentAt),
+    sentOnboardingId: view.sentOnboardingId,
+    missing: view.missing,
+  };
+  if (withContent) out.extraContent = view.extraContentMarkdown ?? null;
+  return out;
+}
+
+function draftNotIncluded(view: DraftView): string[] {
+  const items: string[] = [];
+  if (!view.extraFields.length && !view.sheetId && !view.driveId) items.push(DASHBOARD_EXTRAS);
+  if (!view.attachments.length) items.push(NO_ATTACHMENTS_LINE);
+  if (!view.extraContentMarkdown?.trim() && !view.extraContent?.trim()) items.push('No extra message');
+  if (!view.title) items.push('Default subject ("<name> | Complete your onboarding - <company>")');
+  if (!view.cc.length) items.push('No extra CC');
+  if (!view.bcc.length) items.push('No BCC');
   return items;
 }
 
-interface PreviewInviteInput {
-  userId?: string;
-  email?: string;
-  company: Company;
-  location: OfficeLocation;
-  department: Department;
-  employmentType: EmploymentType;
-  expirationDate: string;
+function draftLines(view: DraftView): string[] {
+  const lines = [
+    `Person: ${personText(view.person)}`,
+    `Company: ${view.company ?? '-'}, office: ${view.location ?? '-'}, department: ${view.department ?? '-'}, type: ${view.employmentType ?? '-'}`,
+    `Link expires: ${view.expirationDate ? toDateIST(view.expirationDate).ist : '-'}`,
+  ];
+  if (view.title) lines.push(`Subject: ${view.title}`);
+  if (view.cc.length) lines.push(`Cc: ${view.cc.join(', ')}`);
+  if (view.bcc.length) lines.push(`Bcc: ${view.bcc.join(', ')}`);
+  if (view.attachments.length) {
+    lines.push(`Attachments: ${view.attachments.map((file) => `${file.originalName} (${sizeText(file.sizeBytes)})`).join(', ')}`);
+  }
+  if (view.extraContentMarkdown?.trim()) lines.push('--- Extra message ---', view.extraContentMarkdown.trim(), '--- End of message ---');
+  lines.push(view.missing.length ? `Still missing before it can be sent: ${view.missing.join(', ')}` : 'All required fields are filled in.');
+  return lines;
+}
+
+function draftResult(heading: string, view: DraftView) {
+  const notIncluded = draftNotIncluded(view);
+  const lines = [heading, ...draftLines(view)];
+  if (notIncluded.length) lines.push('Not included:', ...notIncluded.map((item) => `- ${item}`));
+  lines.push('Nothing was sent. Show this summary to the user. An admin sends the draft from the Register Onboarding page.');
+  return {
+    structured: { draft: draftOut(view, true), missing: view.missing, notIncluded },
+    summary: lines.join('\n'),
+    targetIds: [view.id],
+  };
+}
+
+interface DraftToolInput {
+  company?: Company;
+  location?: OfficeLocation;
+  department?: Department;
+  employmentType?: EmploymentType;
+  expirationDate?: string;
   title?: string;
   extraContent?: string;
   cc?: string[];
   bcc?: string[];
+  attachmentIds?: string[];
 }
 
-const addressList = (what: string) =>
-  z.array(z.email().max(254)).max(20).optional().describe(`${what} email addresses (at most 20).`);
+function draftInputOf(input: DraftToolInput): DraftInput {
+  const out: DraftInput = {};
+  if (input.company !== undefined) out.company = input.company;
+  if (input.location !== undefined) out.location = input.location;
+  if (input.department !== undefined) out.department = input.department;
+  if (input.employmentType !== undefined) out.employmentType = input.employmentType;
+  if (input.expirationDate !== undefined) out.expirationDate = expirationFor(input.expirationDate);
+  if (input.title !== undefined) out.title = input.title;
+  if (input.extraContent !== undefined) out.extraContentMarkdown = input.extraContent;
+  if (input.cc !== undefined) out.cc = input.cc;
+  if (input.bcc !== undefined) out.bcc = input.bcc;
+  if (input.attachmentIds !== undefined) out.attachmentIds = input.attachmentIds;
+  return out;
+}
 
-export const previewOnboardingInviteTool = defineTool({
-  name: 'preview_onboarding_invite',
-  title: 'Preview onboarding invite',
+const draftId = objectId('draft').describe('The draft\'s id (from create_onboarding_draft or list_onboarding_drafts).');
+
+const ASK_DRAFT_OPTIONAL = [
+  'Before calling this, ask the user about the optional items unless they already said what they want: company, office, department, employment type, link expiry date, extra message, custom subject, CC, BCC and documents to attach (use create_upload_link for documents).',
+  'Do not silently leave them out. Afterwards show the user the draft summary, including missing and notIncluded.',
+].join(' ');
+
+export const createOnboardingDraftTool = defineTool({
+  name: 'create_onboarding_draft',
+  title: 'Create onboarding draft',
   description: [
-    'Prepare an onboarding invite email for one person and show exactly how it will look, without sending anything or creating the onboarding.',
-    'The personal link is shown as [personal onboarding link]: the real link is created only when send_onboarding_invite is called.',
-    'extraContent is optional Markdown added to the email (like the dashboard composer). Attachments, Google Sheet/Drive sync and custom questions must be set up in the dashboard.',
-    askOptionalFirst('extra message, custom subject, CC, BCC; and remind them that documents/attachments, custom questions and Google Sheet/Drive sync are not possible here'),
-    'Returns the rendered email, recipients and a confirmationToken valid for 15 minutes. Show the preview to the user, and only after they agree call send_onboarding_invite with the token.',
-    'Use search_users to find the person, or create_user if they do not exist yet.',
+    'Prepare an onboarding invite for one new joiner as a draft. Nothing is sent and no onboarding link is created.',
+    AI_CANNOT_SEND,
+    'Only the person (userId or email) is required; everything else can be filled in now or later. missing lists what is still needed before it can be sent (company, office, department, employment type, link expiry date).',
+    'Use search_users to find the person, or create_user if they do not exist yet. For a list of new joiners (for example a CSV), create the users and one draft per person, then tell the user to review and send the drafts in the dashboard.',
+    ASK_DRAFT_OPTIONAL,
   ].join(' '),
   scope: 'admin.write',
   anyOf: MANAGE,
-  input: {
-    ...userRef,
-    company: z
-      .enum(Company)
-      .describe('Hiring company: "nksecurities" (NK Securities Research, India) or "nk securities research & tech" (Dubai).'),
-    location: z.enum(OfficeLocation).describe('Office: gurugram, gift_city, dubai or singapore.'),
-    department: z.enum(Department).describe('tech or business.'),
-    employmentType: z.enum(EmploymentType).describe('full_time or intern.'),
-    expirationDate: z
-      .string()
-      .regex(DATE_FILTER, 'Use a date like 2027-01-15 or a date-time with an offset like 2027-01-15T18:00:00+05:30.')
-      .describe('When the link stops working. A plain date means the end of that day in IST (23:59:59). Must be in the future.'),
-    title: z.string().trim().max(200).optional().describe('Custom subject after the person\'s name. Default "Complete your onboarding - <company>".'),
-    extraContent: z
-      .string()
-      .max(20000)
-      .optional()
-      .describe('Optional extra message in Markdown, shown in the email above the link. Leave out or empty for none.'),
-    cc: addressList('Extra CC'),
-    bcc: addressList('BCC'),
-  },
-  output: {
-    preview: previewOutput,
-    recipients: recipientsOutput,
-    invite: z.object({
-      userId: z.string(),
-      company: z.string(),
-      location: z.string(),
-      department: z.string(),
-      employmentType: z.string(),
-      expiresAt: dateIST,
-      title: z.string().optional(),
-    }),
-    ...notIncludedShape,
-    ...confirmationShape,
-  },
-  annotations: previewAnnotations,
+  input: { ...userRef, ...draftFields },
+  output: { draft: draftOutput, ...draftMissingShape, ...draftNotIncludedShape },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   audit: 'always',
-  handler: async (input: PreviewInviteInput, ctx: McpContext) => {
+  handler: async (input: DraftToolInput & { userId?: string; email?: string }, ctx: McpContext) => {
     const userId = await resolveUserId(input);
-    const prepared = await onboardingToolDeps.prepareOnboardingInvite(ctx.actor, {
-      userId,
-      company: input.company,
-      location: input.location,
-      department: input.department,
-      employmentType: input.employmentType,
-      expirationDate: expirationFor(input.expirationDate),
-      title: input.title,
-      markdown: input.extraContent ? input.extraContent : undefined,
-      cc: input.cc?.length ? input.cc : undefined,
-      bcc: input.bcc?.length ? input.bcc : undefined,
-    });
-    const { confirmationToken, expiresAt } = await createConfirmation(ctx, 'send_onboarding_invite', prepared);
-    const invite: Record<string, unknown> = {
-      userId: prepared.userId,
-      company: prepared.invite.company,
-      location: prepared.invite.location,
-      department: prepared.invite.department,
-      employmentType: prepared.invite.employmentType,
-      expiresAt: toDateIST(prepared.invite.expirationDate),
-    };
-    if (prepared.invite.title) invite.title = prepared.invite.title;
-    const notIncluded = inviteNotIncluded(prepared);
-    const structured = {
-      preview: previewOf(prepared.rendered),
-      recipients: recipientsOf(prepared.rendered),
-      invite,
-      notIncluded,
-      confirmationToken,
-      expiresAt: toDateIST(expiresAt),
-    };
-    const summary = previewSummary(
-      `Onboarding invite preview for ${personText(prepared.recipient)}. Nothing has been sent and no onboarding exists yet.`,
-      prepared.rendered,
-      expiresAt,
-      [
-        `Company: ${prepared.invite.company}, location: ${prepared.invite.location}, department: ${prepared.invite.department}, type: ${prepared.invite.employmentType}`,
-        `Link expires: ${toDateIST(prepared.invite.expirationDate).ist}`,
-        ...notIncludedLines(notIncluded),
-      ],
-    );
-    return { structured, summary, targetIds: [prepared.userId] };
+    const view = await onboardingToolDeps.createDraft(ctx.actor, { ...draftInputOf(input), userId });
+    return draftResult(`Onboarding draft saved for ${personText(view.person)} (draft id ${view.id}).`, view);
   },
 });
 
-export const sendOnboardingInviteTool = defineTool({
-  name: 'send_onboarding_invite',
-  title: 'Send onboarding invite',
+export const updateOnboardingDraftTool = defineTool({
+  name: 'update_onboarding_draft',
+  title: 'Update onboarding draft',
   description: [
-    'Send the onboarding invite prepared by preview_onboarding_invite: creates the onboarding with a new personal link and emails it to the person.',
-    SEND_RULES,
-    'If the result has reason invite_rolled_back, the mail server refused the invite and no onboarding was created: nothing went out, so tell the user and run preview_onboarding_invite again if they want to retry (retrying with the same token only repeats this result).',
-    'Returns the new onboarding id.',
+    'Change an onboarding draft you created earlier. Only the fields you give change; an empty text or empty list removes that value.',
+    'You can only change drafts created through the AI for this same admin that have not been sent yet; others are refused with draft_not_editable, and sent drafts with draft_sent.',
+    'attachmentIds replaces the attached files (keep the existing ids to keep them).',
+    AI_CANNOT_SEND,
+    'Show the user the updated summary afterwards.',
   ].join(' '),
   scope: 'admin.write',
   anyOf: MANAGE,
+  input: { draftId, ...userRef, ...draftFields },
+  output: { draft: draftOutput, ...draftMissingShape, ...draftNotIncludedShape },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  audit: 'always',
+  handler: async (input: DraftToolInput & { draftId: string; userId?: string; email?: string }, ctx: McpContext) => {
+    const changes = draftInputOf(input);
+    if (input.userId || input.email) changes.userId = await resolveUserId(input);
+    const view = await onboardingToolDeps.updateDraft(ctx.actor, input.draftId, changes, 'merge');
+    return draftResult(`Onboarding draft ${view.id} updated.`, view);
+  },
+});
+
+export const deleteOnboardingDraftTool = defineTool({
+  name: 'delete_onboarding_draft',
+  title: 'Delete onboarding draft',
+  description: [
+    'Delete an onboarding draft for good. Ask the user first.',
+    'You can only delete drafts created through the AI for this same admin that have not been sent yet; others are refused with draft_not_editable, and sent drafts with draft_sent.',
+  ].join(' '),
+  scope: 'admin.write',
+  anyOf: MANAGE,
+  input: { draftId },
+  output: { id: z.string(), deleted: z.boolean() },
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  audit: 'always',
+  handler: async (input: { draftId: string }, ctx: McpContext) => {
+    const result = await onboardingToolDeps.deleteDraft(ctx.actor, input.draftId);
+    return { structured: result, summary: `Onboarding draft ${result.id} deleted.`, targetIds: [result.id] };
+  },
+});
+
+export const listOnboardingDraftsTool = defineTool({
+  name: 'list_onboarding_drafts',
+  title: 'List onboarding drafts',
+  description: [
+    'List onboarding drafts newest first: person, company, office, who prepared it (an admin, or an admin via AI), attachment count and what is still missing.',
+    'status draft (default) shows drafts waiting for an admin to send them; status sent shows drafts already sent, with the onboarding id.',
+    AI_CANNOT_SEND,
+  ].join(' '),
+  scope: 'admin.read',
+  anyOf: DRAFT_READ,
   input: {
-    confirmationToken: z.string().min(1).max(200).describe('The confirmationToken from preview_onboarding_invite, after the user confirmed.'),
+    status: draftStatusEnum.optional().describe('draft (waiting, default) or sent.'),
+    limit,
+    cursor,
   },
   output: {
-    onboardingId: z.string(),
-    sent: z.boolean(),
-    recipient: z.object({ name: z.string(), email: z.string() }),
+    drafts: z.array(draftOutput),
+    total: z.number().int(),
+    nextCursor: z.string().optional(),
   },
-  annotations: sendAnnotations,
-  audit: 'always',
-  handler: async (input: { confirmationToken: string }, ctx: McpContext) => {
-    const result = await consumeConfirmation(
-      ctx,
-      'send_onboarding_invite',
-      input.confirmationToken,
-      async (prepared: PreparedInvite, markSent) => {
-        let sent;
-        try {
-          sent = await onboardingToolDeps.executeOnboardingInvite(ctx.actor, prepared, sendMeta(ctx), {
-            beforeIrreversible: async () => {
-              await onboardingToolDeps.consumeSendQuota(String(ctx.admin._id));
-              await markSent();
-            },
-          });
-        } catch (err) {
-          if (err instanceof InviteNotSentError && err.rolledBack) {
-            throw new SettledFailure(new ServiceError(502, INVITE_ROLLED_BACK_MESSAGE, 'invite_rolled_back'));
-          }
-          throw err;
-        }
-        return { onboardingId: sent.onboardingId, sent: sent.sent, recipient: prepared.recipient };
-      },
+  annotations: READ_ONLY,
+  audit: 'personal-data',
+  handler: async (input: { status?: 'draft' | 'sent'; limit: number; cursor?: string }, ctx: McpContext) => {
+    const result = await onboardingToolDeps.listDrafts(ctx.actor, input);
+    const lines = result.drafts.map(
+      (view) =>
+        `- ${personText(view.person)}: ${view.company ?? 'no company yet'}, prepared by ${preparedBy(view)}, ${view.attachments.length} attachment(s)${view.missing.length ? `, missing ${view.missing.join(', ')}` : ''}${view.status === 'sent' ? `, sent ${view.sentAt ? toDateIST(view.sentAt).ist : ''}` : ''} (id ${view.id})`,
     );
+    const summary = result.drafts.length
+      ? `Found ${result.total} ${input.status === 'sent' ? 'sent ' : ''}draft(s); showing ${result.drafts.length}:\n${lines.join('\n')}${moreHint(result.nextCursor)}`
+      : 'No drafts match.';
     return {
-      structured: result,
-      summary: `Onboarding invite sent to ${personText(result.recipient)}. Onboarding id ${result.onboardingId}.`,
-      targetIds: [result.onboardingId],
-    };
-  },
-});
-
-export const previewOnboardingReminderTool = defineTool({
-  name: 'preview_onboarding_reminder',
-  title: 'Preview onboarding reminder',
-  description: [
-    'Prepare a reminder email for a pending onboarding and show exactly how it will look, without sending it.',
-    'The reminder replies in the thread of the original invite when possible. Completed or expired onboardings cannot be reminded (for expired ones, send a new invite).',
-    'Returns the rendered email, recipients and a confirmationToken valid for 15 minutes. Show the preview to the user, and only after they agree call send_onboarding_reminder with the token.',
-    'Use list_onboardings with status pending to find who needs a reminder.',
-  ].join(' '),
-  scope: 'admin.write',
-  anyOf: MANAGE,
-  input: { onboardingId },
-  output: {
-    preview: previewOutput,
-    recipients: recipientsOutput,
-    onboardingId: z.string(),
-    ...confirmationShape,
-  },
-  annotations: previewAnnotations,
-  audit: 'always',
-  handler: async (input: { onboardingId: string }, ctx: McpContext) => {
-    const prepared = await onboardingToolDeps.prepareReminder(ctx.actor, input);
-    const { confirmationToken, expiresAt } = await createConfirmation(ctx, 'send_onboarding_reminder', prepared);
-    const structured = {
-      preview: previewOf(prepared.rendered),
-      recipients: recipientsOf(prepared.rendered),
-      onboardingId: prepared.onboardingId,
-      confirmationToken,
-      expiresAt: toDateIST(expiresAt),
-    };
-    const summary = previewSummary(
-      `Onboarding reminder preview for ${personText(prepared.recipient)}. Nothing has been sent.`,
-      prepared.rendered,
-      expiresAt,
-    );
-    return { structured, summary, targetIds: [prepared.onboardingId] };
-  },
-});
-
-export const sendOnboardingReminderTool = defineTool({
-  name: 'send_onboarding_reminder',
-  title: 'Send onboarding reminder',
-  description: [
-    'Send the onboarding reminder prepared by preview_onboarding_reminder, with the person\'s existing personal link.',
-    SEND_RULES,
-    'Returns whether it was sent and how many reminders this onboarding has had in total.',
-  ].join(' '),
-  scope: 'admin.write',
-  anyOf: MANAGE,
-  input: {
-    confirmationToken: z.string().min(1).max(200).describe('The confirmationToken from preview_onboarding_reminder, after the user confirmed.'),
-  },
-  output: {
-    onboardingId: z.string(),
-    sent: z.boolean(),
-    remindersSent: z.number().int().describe('Reminders sent for this onboarding so far, including this one.'),
-    recipient: z.object({ name: z.string(), email: z.string() }),
-  },
-  annotations: sendAnnotations,
-  audit: 'always',
-  handler: async (input: { confirmationToken: string }, ctx: McpContext) => {
-    const result = await consumeConfirmation(
-      ctx,
-      'send_onboarding_reminder',
-      input.confirmationToken,
-      async (prepared: PreparedReminder, markSent) => {
-        const sent = await onboardingToolDeps.executeReminder(ctx.actor, prepared, sendMeta(ctx), {
-          beforeIrreversible: async () => {
-            await onboardingToolDeps.consumeSendQuota(String(ctx.admin._id));
-            await markSent();
-          },
-        });
-        return { ...sent, recipient: prepared.recipient };
-      },
-    );
-    return {
-      structured: result,
-      summary: `Reminder sent to ${personText(result.recipient)} (reminder ${result.remindersSent} for onboarding ${result.onboardingId}).`,
-      targetIds: [result.onboardingId],
+      structured: { drafts: result.drafts.map((view) => draftOut(view, false)), total: result.total, nextCursor: result.nextCursor },
+      summary,
+      counts: { returned: result.drafts.length },
     };
   },
 });
@@ -533,8 +489,8 @@ export const sendOnboardingReminderTool = defineTool({
 export const onboardingTools: ToolDef[] = [
   listOnboardingsTool,
   getOnboardingProgressTool,
-  previewOnboardingInviteTool,
-  sendOnboardingInviteTool,
-  previewOnboardingReminderTool,
-  sendOnboardingReminderTool,
+  listOnboardingDraftsTool,
+  createOnboardingDraftTool,
+  updateOnboardingDraftTool,
+  deleteOnboardingDraftTool,
 ];

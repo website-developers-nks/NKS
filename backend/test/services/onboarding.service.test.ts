@@ -44,6 +44,9 @@ const aiManager = (): AdminActor => ({
 });
 const outsider = (): AdminActor => ({ admin, permissions: [Permission.EmailUsers] });
 
+const prepareInvite = (actor: AdminActor, input: Parameters<OnboardingService['prepareOnboardingInviteWithAttachments']>[1]) =>
+  onboarding.prepareOnboardingInviteWithAttachments(actor, input, undefined);
+
 function isServiceError(status: number, message?: string) {
   return (err: unknown) => {
     assert.ok(err instanceof ServiceError, String(err));
@@ -247,7 +250,7 @@ test('invite preview shows the placeholder link, creates nothing and carries no 
   const beforeAuths = await OnboardingAuth.countDocuments();
   const beforeMails = mails.length;
 
-  const prepared = await onboarding.prepareOnboardingInvite(manager(), inviteInput(String(bob._id)));
+  const prepared = await prepareInvite(manager(), inviteInput(String(bob._id)));
 
   assert.equal(await OnboardingAuth.countDocuments(), beforeAuths);
   assert.equal(mails.length, beforeMails);
@@ -261,15 +264,15 @@ test('invite preview shows the placeholder link, creates nothing and carries no 
   assert.ok(!json.includes('attachment'));
 
   await assert.rejects(
-    () => onboarding.prepareOnboardingInvite(outsider(), inviteInput(String(bob._id))),
+    () => prepareInvite(outsider(), inviteInput(String(bob._id))),
     isServiceError(403),
   );
   await assert.rejects(
-    () => onboarding.prepareOnboardingInvite(manager(), { ...inviteInput(String(bob._id)), expirationDate: new Date(Date.now() - DAY).toISOString() }),
+    () => prepareInvite(manager(), { ...inviteInput(String(bob._id)), expirationDate: new Date(Date.now() - DAY).toISOString() }),
     isServiceError(400, 'expirationDate must be in the future.'),
   );
   await assert.rejects(
-    () => onboarding.prepareOnboardingInvite(manager(), { ...inviteInput(String(bob._id)), company: 'acme' }),
+    () => prepareInvite(manager(), { ...inviteInput(String(bob._id)), company: 'acme' }),
     (err: unknown) => {
       assert.ok(err instanceof ServiceError);
       assert.equal(err.status, 400);
@@ -278,19 +281,19 @@ test('invite preview shows the placeholder link, creates nothing and carries no 
     },
   );
   await assert.rejects(
-    () => onboarding.prepareOnboardingInvite(manager(), inviteInput(String(new Types.ObjectId()))),
+    () => prepareInvite(manager(), inviteInput(String(new Types.ObjectId()))),
     isServiceError(404, 'User not found.'),
   );
 });
 
 test('an empty extraContent does not drop the markdown', async () => {
-  const prepared = await onboarding.prepareOnboardingInvite(manager(), { ...inviteInput(String(bob._id)), extraContent: '' });
+  const prepared = await prepareInvite(manager(), { ...inviteInput(String(bob._id)), extraContent: '' });
   assert.ok(prepared.rendered.html.includes('<strong>your laptop</strong>'));
   assert.equal(prepared.invite.extraContentMarkdown, 'Bring **your laptop**');
 });
 
 test('executing an invite creates exactly one onboarding and one email and audits via the AI', async () => {
-  const prepared = await onboarding.prepareOnboardingInvite(aiManager(), inviteInput(String(cat._id)));
+  const prepared = await prepareInvite(aiManager(), inviteInput(String(cat._id)));
   const beforeAuths = await OnboardingAuth.countDocuments({ user: cat._id });
   const beforeLogs = await EmailLog.countDocuments({ type: 'onboarding-invite', user: cat._id });
   const beforeMails = mails.length;
@@ -331,7 +334,7 @@ test('executing an invite creates exactly one onboarding and one email and audit
 });
 
 test('a prepared invite survives a Mongo store and load and still executes', async () => {
-  const prepared = await onboarding.prepareOnboardingInvite(manager(), {
+  const prepared = await prepareInvite(manager(), {
     userId: String(dan._id),
     company: Company.NKSR,
     location: OfficeLocation.Gurugram,
@@ -357,21 +360,6 @@ test('a prepared invite survives a Mongo store and load and still executes', asy
   assert.equal(auth?.title, undefined);
   assert.equal(auth?.sheetConfig, undefined);
   assert.equal(auth?.inviteSubject, 'Dan Brown | Complete your onboarding - NK Securities Research');
-
-  const reminderAuth = await seedAuth(dan);
-  const reminder = await onboarding.prepareReminder(manager(), { onboardingId: String(reminderAuth._id) });
-  const storedReminder = await McpConfirmation.create({
-    tokenHash: `hash-${new Types.ObjectId()}`,
-    admin: admin._id,
-    grant: new Types.ObjectId(),
-    tool: 'send_onboarding_reminder',
-    input: reminder,
-    inputHash: 'x',
-    expiresAt: new Date(Date.now() + 60_000),
-  });
-  const loadedReminder = await McpConfirmation.findById(storedReminder._id).lean();
-  const sent = await onboarding.executeReminder(manager(), loadedReminder!.input as typeof reminder, {});
-  assert.equal(sent.sent, true);
 });
 
 test('reminders: refused for completed and expired onboardings, otherwise previewed then sent and audited', async () => {
@@ -398,7 +386,7 @@ test('reminders: refused for completed and expired onboardings, otherwise previe
   assert.ok(!JSON.stringify(prepared).includes(live.onboardingKey));
 
   const beforeMails = mails.length;
-  const result = await onboarding.executeReminder(aiManager(), JSON.parse(JSON.stringify(prepared)), { via: 'ai', mcpClientName: 'Claude' });
+  const result = await onboarding.sendOnboardingReminder(aiManager(), JSON.parse(JSON.stringify(prepared)));
   assert.equal(result.sent, true);
   await waitForMails(beforeMails + 1);
   assert.equal(mails.length, beforeMails + 1);
@@ -406,14 +394,13 @@ test('reminders: refused for completed and expired onboardings, otherwise previe
 
   const after = await OnboardingAuth.findById(live._id).lean();
   assert.equal(after?.reminderCount, 1);
-  const log = await EmailLog.findOne({ type: 'onboarding-reminder', onboardingAuth: live._id }).lean();
-  assert.equal(log?.via, 'ai');
+  assert.ok(await EmailLog.exists({ type: 'onboarding-reminder', onboardingAuth: live._id }));
   const audit = await AuditLog.findOne({ action: AuditAction.OnboardingReminded, targetId: String(live._id) }).lean();
   assert.equal(audit?.actorLabel, 'Root Admin (via Claude)');
 
   await OnboardingAuth.updateOne({ _id: live._id }, { completed: true });
   await assert.rejects(
-    () => onboarding.executeReminder(manager(), prepared, {}),
+    () => onboarding.sendOnboardingReminder(manager(), prepared),
     isServiceError(400, 'That onboarding is already complete.'),
   );
 });
