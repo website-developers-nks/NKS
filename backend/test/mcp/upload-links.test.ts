@@ -93,12 +93,16 @@ function tokenOf(url: string): string {
 async function upload(token: string, name: string, content = `bytes of ${name}`) {
   const form = new FormData();
   form.append('file', new Blob([content], { type: 'application/pdf' }), name);
-  const response = await fetch(`${base}/api/mcp/upload/${token}`, { method: 'POST', body: form });
+  const response = await fetch(`${base}/api/mcp/upload`, { method: 'POST', body: form, headers: bearer(token) });
   return { status: response.status, body: (await response.json()) as Structured };
 }
 
+function bearer(token: string): Record<string, string> {
+  return { Authorization: `Bearer ${token}` };
+}
+
 async function info(token: string) {
-  const response = await fetch(`${base}/api/mcp/upload/${token}/info`);
+  const response = await fetch(`${base}/api/mcp/upload/info`, { headers: bearer(token) });
   return { status: response.status, body: (await response.json()) as Structured, headers: response.headers };
 }
 
@@ -209,6 +213,7 @@ test('the upload page info and a file upload work without a session and are audi
     filesUploaded: 0,
     maxFiles: 10,
     maxBytes: 10 * 1024 * 1024,
+    requestLimitBytes: 4_500_000,
   });
   assert.equal(shown.headers.get('cache-control'), 'no-store');
   assert.equal(shown.headers.get('referrer-policy'), 'no-referrer');
@@ -241,8 +246,54 @@ test('the upload page info and a file upload work without a session and are audi
   const foreign = await call(elsewhere, 'list_upload_link_files', { uploadLinkId: link.uploadLinkId });
   assert.equal(reasonOf(foreign), 'not_found');
 
-  const empty = await fetch(`${base}/api/mcp/upload/${link.token}`, { method: 'POST', body: new FormData() });
+  const empty = await fetch(`${base}/api/mcp/upload`, { method: 'POST', body: new FormData(), headers: bearer(link.token) });
   assert.equal(empty.status, 400);
+});
+
+test('the upload token is accepted only in the Authorization header and never reaches logs or audit entries', async () => {
+  const client = await connect(olgaGrant);
+  const link = await newLink(client);
+  const logged: string[] = [];
+  const originals = { log: console.log, error: console.error, warn: console.warn, info: console.info };
+  const capture = (...args: unknown[]) => {
+    logged.push(args.map((arg) => (arg instanceof Error ? `${arg.message} ${arg.stack}` : typeof arg === 'string' ? arg : JSON.stringify(arg))).join(' '));
+  };
+  console.log = capture;
+  console.error = capture;
+  console.warn = capture;
+  console.info = capture;
+  const bodies: string[] = [];
+  try {
+    const inPath = await fetch(`${base}/api/mcp/upload/${link.token}`, { method: 'POST', body: new FormData() });
+    assert.equal(inPath.status, 404);
+    bodies.push(await inPath.text());
+    const infoInPath = await fetch(`${base}/api/mcp/upload/${link.token}/info`);
+    assert.equal(infoInPath.status, 404);
+    bodies.push(await infoInPath.text());
+
+    const noHeader = await fetch(`${base}/api/mcp/upload/info`);
+    assert.equal(noHeader.status, 404);
+    assert.equal(((await noHeader.json()) as Structured).reason, 'link_not_found');
+    const wrongScheme = await fetch(`${base}/api/mcp/upload/info`, { headers: { Authorization: `Basic ${link.token}` } });
+    assert.equal(wrongScheme.status, 404);
+
+    const okUpload = await upload(link.token, 'quiet.pdf');
+    assert.equal(okUpload.status, 201);
+    bodies.push(JSON.stringify(okUpload.body));
+    const shown = await info(link.token);
+    bodies.push(JSON.stringify(shown.body));
+    await McpUploadLink.updateOne({ _id: link.uploadLinkId }, { $set: { expiresAt: new Date(Date.now() - 1000) } });
+    const late = await upload(link.token, 'late.pdf');
+    assert.equal(late.status, 410);
+    bodies.push(JSON.stringify(late.body));
+  } finally {
+    Object.assign(console, originals);
+  }
+  const secret = link.token.slice('nksu_'.length);
+  assert.ok(!logged.some((line) => line.includes(secret)), 'a log line contains the token');
+  assert.ok(!bodies.some((body) => body.includes(secret)), 'a response contains the token');
+  const audits = await AuditLog.find({}).lean();
+  assert.ok(!JSON.stringify(audits).includes(secret), 'an audit entry contains the token');
 });
 
 test('the 11th file, expired links, unknown links and ended connections are refused', async () => {
@@ -256,6 +307,7 @@ test('the 11th file, expired links, unknown links and ended connections are refu
   assert.equal(await AdminAttachment.countDocuments({ uploadLink: link.uploadLinkId }), 1);
 
   const unknown = await upload('nksu_doesnotexist', 'x.pdf');
+  assert.equal(unknown.body.error, 'This upload link is not valid. Ask your AI app for a new link.');
   assert.equal(unknown.status, 404);
   assert.equal(unknown.body.reason, 'link_not_found');
 

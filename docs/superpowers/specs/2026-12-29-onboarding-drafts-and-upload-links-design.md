@@ -105,7 +105,7 @@ No confirmation token is needed, because nothing is sent. The tool description t
 
 - The token is 256-bit random and only its SHA-256 is stored (`McpUploadLink`: admin, grant, clientName, purpose, tokenHash, expiresAt, createdAt; TTL index removes the record a day after expiry).
 - A link lasts **30 minutes** and accepts up to **10 files**. Each file has the same size limit as dashboard attachments, and the same 4.5 MB Vercel request limit applies; the page says so.
-- Upload: `POST /api/mcp/upload/:token` (multipart, one file per request, using the existing `uploadAdminAttachment`). It works without a dashboard session: the link is a short-lived secret. It is rate-limited per IP and per link.
+- The page reads the token from the URL fragment and sends it only in an `Authorization: Bearer nksu_…` header, never in a URL path or query, so it does not reach request logs. Info: `GET /api/mcp/upload/info`. Upload: `POST /api/mcp/upload` (multipart, one file per request, using the existing `uploadAdminAttachment`). It works without a dashboard session: the link is a short-lived secret. It is rate-limited per IP and per link. No log line, error or audit entry includes the token.
 - The page performs no other action.
 - Stored `AdminAttachment`s get `uploadedBy = admin`, `source = 'mcp_link'` and `uploadLink = linkId`.
 - **Attach rule:** an AI-supplied `attachmentId` must be an AdminAttachment with `source='mcp_link'` whose upload link belongs to the **same admin and same grant**. Anything else is rejected with `attachment_not_allowed`. Dashboard-uploaded files are never attachable by the AI.

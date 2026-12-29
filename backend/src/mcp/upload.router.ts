@@ -23,6 +23,7 @@ import {
 export const UPLOADS_PER_IP_PER_MINUTE = 30;
 export const UPLOADS_PER_LINK_PER_MINUTE = 20;
 export const INFO_PER_IP_PER_MINUTE = 60;
+export const UPLOAD_REQUEST_LIMIT_BYTES = 4_500_000;
 const TURNED_OFF = { error: 'AI connector is turned off' };
 
 interface UploadLocals {
@@ -109,9 +110,16 @@ function parseOneFile(req: Request, res: Response, next: NextFunction): void {
   });
 }
 
+function bearerToken(req: Request): string | undefined {
+  const header = req.headers.authorization;
+  if (typeof header !== 'string') return undefined;
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  return match ? match[1] : undefined;
+}
+
 async function loadLink(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    locals(res).upload = await activeUploadLink(req.params.token);
+    locals(res).upload = await activeUploadLink(bearerToken(req));
     next();
   } catch (err) {
     handleServiceError(res, err, 'mcp/upload', 'Could not check this upload link.');
@@ -135,7 +143,7 @@ const router = Router();
 
 router.use(requireEnabled, noStore);
 
-router.get('/:token/info', infoIpLimiter, loadLink, (_req: Request, res: Response) => {
+router.get('/info', infoIpLimiter, loadLink, (_req: Request, res: Response) => {
   const { link, admin } = locals(res).upload!;
   res.json({
     adminName: adminDisplayName(admin),
@@ -145,10 +153,11 @@ router.get('/:token/info', infoIpLimiter, loadLink, (_req: Request, res: Respons
     filesUploaded: link.filesUploaded ?? 0,
     maxFiles: UPLOAD_LINK_MAX_FILES,
     maxBytes: UPLOAD_MAX_BYTES,
+    requestLimitBytes: UPLOAD_REQUEST_LIMIT_BYTES,
   });
 });
 
-router.post('/:token', uploadIpLimiter, loadLink, uploadLinkLimiter, rejectWhenFull, parseOneFile, async (req: Request, res: Response) => {
+router.post('/', uploadIpLimiter, loadLink, uploadLinkLimiter, rejectWhenFull, parseOneFile, async (req: Request, res: Response) => {
   const { link, admin, grantId } = locals(res).upload!;
   const file = req.file;
   if (!file) {
