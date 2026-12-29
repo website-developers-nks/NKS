@@ -183,6 +183,7 @@ export interface ListAuditParams {
   q?: string;
   from?: string;
   to?: string;
+  viaAi?: boolean;
 }
 
 export interface ListAuditResult {
@@ -237,6 +238,9 @@ export async function listAuditLogs(params: ListAuditParams): Promise<ListAuditR
   if (fromDate && !Number.isNaN(fromDate.getTime())) created.$gte = fromDate;
   if (toDate && !Number.isNaN(toDate.getTime())) created.$lte = toDate;
   if (Object.keys(created).length) filter.createdAt = created;
+
+  if (params.viaAi === true) filter['meta.via'] = 'ai';
+  else if (params.viaAi === false) filter['meta.via'] = { $ne: 'ai' };
 
   if (typeof params.q === 'string' && params.q.trim()) {
     const escaped = params.q.trim().slice(0, 100).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

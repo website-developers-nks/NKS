@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import { OnboardingAuth, Company, IOnboardingAuth } from '../db/models/onboarding-auth.model';
 import { IUser } from '../db/models/user.model';
 import { getEmailEngineByCompany, getSenderByCompany } from '../email';
+import type { EmailLogContext } from '../email/email.engine';
 import { OnboardingReminderEmail } from '../email/emails/onboarding-reminder.email';
 import { getCompanyName } from '../email/base.email';
 import { buildCc, defaultOnboardingCc } from '../lib/email-recipients';
@@ -69,39 +70,52 @@ export function buildReminderFilter(now: Date) {
   };
 }
 
-export async function sendReminderFor(auth: IOnboardingAuth, now: Date = new Date()): Promise<void> {
+export function onboardingUrlFor(company: Company, onboardingKey: string): string {
+  return `${onboardingBaseUrl(company)}/verify-onboarding.html?id=${onboardingKey}`;
+}
+
+export function buildReminderEmail(auth: IOnboardingAuth, onboardingUrl: string): OnboardingReminderEmail {
   const user = auth.user as IUser | undefined;
 
   if (!user?.email) {
     throw new Error('The user for this onboarding no longer exists.');
   }
 
-  const url = `${onboardingBaseUrl(auth.company)}/verify-onboarding.html?id=${auth.onboardingKey}`;
-
   const inviteMessageId = auth.inviteMessageId;
   const subject = inviteMessageId && auth.inviteSubject
     ? (/^re:/i.test(auth.inviteSubject) ? auth.inviteSubject : `Re: ${auth.inviteSubject}`)
     : `${user.firstName}, your onboarding is still pending - ${getCompanyName(auth.company)}`;
 
+  return new OnboardingReminderEmail(
+    { name: `${user.firstName} ${user.lastName}`, address: user.email },
+    {
+      firstName: user.firstName,
+      onboardingUrl,
+      expiresOn: formatExpiryDate(auth.expirationDate),
+      started: !!auth.lastActivityAt,
+    },
+    {
+      from: getSenderByCompany(auth.company),
+      subject,
+      cc: buildCc([auth.cc, defaultOnboardingCc()], user.email),
+      bcc: toAddresses(auth.bcc),
+      inReplyTo: inviteMessageId,
+      references: inviteMessageId ? [inviteMessageId] : undefined,
+    },
+  );
+}
+
+export async function sendReminderFor(
+  auth: IOnboardingAuth,
+  now: Date = new Date(),
+  logContext: Pick<EmailLogContext, 'via' | 'mcpClientName'> = {},
+): Promise<void> {
+  const email = buildReminderEmail(auth, onboardingUrlFor(auth.company, auth.onboardingKey));
+  const user = auth.user as IUser;
+
   await getEmailEngineByCompany(auth.company).send(
-    new OnboardingReminderEmail(
-      { name: `${user.firstName} ${user.lastName}`, address: user.email },
-      {
-        firstName: user.firstName,
-        onboardingUrl: url,
-        expiresOn: formatExpiryDate(auth.expirationDate),
-        started: !!auth.lastActivityAt,
-      },
-      {
-        from: getSenderByCompany(auth.company),
-        subject,
-        cc: buildCc([auth.cc, defaultOnboardingCc()], user.email),
-        bcc: toAddresses(auth.bcc),
-        inReplyTo: inviteMessageId,
-        references: inviteMessageId ? [inviteMessageId] : undefined,
-      },
-    ),
-    { onboardingAuth: auth._id as Types.ObjectId, user: user._id as Types.ObjectId },
+    email,
+    { onboardingAuth: auth._id as Types.ObjectId, user: user._id as Types.ObjectId, ...logContext },
   );
 
   await markReminded(auth, now, true);

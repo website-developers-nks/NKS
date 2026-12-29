@@ -3,7 +3,6 @@ import { randomUUID, randomInt } from 'crypto';
 import { Types } from 'mongoose';
 import rateLimit from 'express-rate-limit';
 import { MongoRateLimitStore } from '../lib/mongo-rate-limit-store';
-import sanitizeHtml from 'sanitize-html';
 import multer from 'multer';
 import { GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -11,10 +10,7 @@ import { User, IUser } from '../db/models/user.model';
 import {
   OnboardingAuth,
   IOnboardingAuth,
-  OfficeLocation,
   Company,
-  Department,
-  EmploymentType,
   employmentTypeOf,
   OnboardingExpiryReason,
 } from '../db/models/onboarding-auth.model';
@@ -29,34 +25,26 @@ import { SheetConfig } from '../db/models/sheet-config.model';
 import { DriveConfig, IDriveConfig } from '../db/models/drive-config.model';
 import { requireAdminAuth, requirePermission } from '../middleware/admin-auth.middleware';
 import { ADMIN_COOKIE, ADMIN_COOKIE_OPTIONS, isAdminSessionExpired, endAdminSession, clearAdminCookie } from '../lib/admin-session';
-import { emailEngine, getEmailEngineByCompany, getSenderByCompany } from '../email';
-import { OnboardingInviteEmail } from '../email/emails/onboarding-invite.email';
+import { emailEngine, getSenderByCompany } from '../email';
 import { OtpEmail } from '../email/emails/otp.email';
 import { AdminCredentialsEmail } from '../email/emails/admin-credentials.email';
 import { generatePassword, hashPassword, verifyPassword, MIN_PASSWORD_LENGTH } from '../lib/password';
-import { getCompanyName } from '../email/base.email';
 import { r2, R2_BUCKET } from '../lib/r2';
 import { buildOnboardingExportHtml } from '../services/onboarding-export.service';
 import { appendOnboardingToSheet } from '../services/onboarding-sheet.service';
 import { AdminAttachment } from '../db/models/admin-attachment.model';
-import { sendReminderFor } from '../services/onboarding-reminder.service';
 import { isGoogleSheetsConfigured, parseSpreadsheetId, getSpreadsheetInfo } from '../lib/google-sheets';
 import { parseFolderId, checkFolder, testFolderUpload, driveAccountEmail } from '../lib/google-drive';
 import { isDriveConfigured, isDriveUserConfigured } from '../lib/google-auth';
 import { DRIVE_DOCUMENTS, planOnboardingDrive, pushOnboardingToDrive } from '../services/onboarding-drive.service';
-import { buildCc, defaultOnboardingCc } from '../lib/email-recipients';
-import { normalizeExtraFields, ExtraFieldDef, ExtraFieldType } from '../lib/extra-fields';
+import { ExtraFieldDef, ExtraFieldType } from '../lib/extra-fields';
 import {
   uploadAdminAttachment,
   deleteAdminAttachment,
-  resolveAdminAttachments,
   MAX_ADMIN_ATTACHMENT_BYTES,
-  MAX_ADMIN_ATTACHMENTS_PER_EMAIL,
 } from '../services/admin-attachment.service';
-import { notifyOnboardingRegistered, sendSlackTest } from '../services/slack-notify.service';
+import { sendSlackTest } from '../services/slack-notify.service';
 import { SlackConfig, ISlackConfig, SlackEvent, SLACK_EVENT_LABELS } from '../db/models/slack-config.model';
-import { recordNotification } from '../services/notification.service';
-import { Notification } from '../db/models/notification.model';
 import { AuditAction } from '../db/models/audit-log.model';
 import {
   auditFromRequest,
@@ -100,7 +88,19 @@ import {
   threadsForUser,
 } from '../services/admin/emails.service';
 import { listTemplates } from '../services/admin/templates.service';
-import { EMAIL_SANITIZE_OPTIONS } from '../lib/email-markdown';
+import {
+  InviteInput,
+  createInvitedOnboarding,
+  onboardingProgressParts,
+  prepareOnboardingInviteWithAttachments,
+  prepareReminder,
+  sendOnboardingReminder,
+} from '../services/admin/onboarding.service';
+import {
+  listNotifications,
+  markAllNotificationsRead,
+  markNotificationsRead,
+} from '../services/admin/notifications.service';
 
 const router = Router();
 
@@ -315,208 +315,35 @@ router.post('/create-user', requireAdminAuth, requirePermission(Permission.Manag
 });
 
 router.post('/register-onboarding', requireAdminAuth, requirePermission(Permission.ManageOnboardings), async (req: Request, res: Response) => {
-  const { userId, ttl, location, department, employmentType, company, cc, bcc, extraContent, extraContentMarkdown, expirationDate, attachmentIds, sheetId, driveId, extraFields, title } = req.body as {
-    userId?: string;
-    ttl?: number;
-    location?: string;
-    department?: string;
-    employmentType?: string;
-    company?: string;
-    cc?: string | string[];
-    bcc?: string | string[];
-    extraContent?: string;
-    extraContentMarkdown?: string;
-    expirationDate?: string;
-    attachmentIds?: string[];
-    sheetId?: string;
-    driveId?: string;
-    extraFields?: unknown;
-    title?: string;
-  };
+  const { attachmentIds, ...input } = req.body as InviteInput & { attachmentIds?: string[] };
 
-  const validLocations = Object.values(OfficeLocation);
-  const validCompanies = Object.values(Company);
-
-  if (!userId || !ttl || typeof ttl !== 'number' || ttl <= 0) {
+  if (!input.ttl) {
     res.status(400).json({ error: 'userId and a positive numeric ttl are required.' });
     return;
   }
 
-  if (attachmentIds !== undefined && (!Array.isArray(attachmentIds) || attachmentIds.length > MAX_ADMIN_ATTACHMENTS_PER_EMAIL)) {
-    res.status(400).json({ error: `attachmentIds must be an array of at most ${MAX_ADMIN_ATTACHMENTS_PER_EMAIL} ids.` });
-    return;
-  }
-
-  if (!company || !validCompanies.includes(company as Company)) {
-    res.status(400).json({ error: 'company is required.', validCompanies });
-    return;
-  }
-
-  if (!location || !validLocations.includes(location as OfficeLocation)) {
-    res.status(400).json({ error: 'location is required.', validLocations });
-    return;
-  }
-
-  const validDepartments = Object.values(Department);
-  if (!department || !validDepartments.includes(department as Department)) {
-    res.status(400).json({ error: 'department is required.', validDepartments });
-    return;
-  }
-
-  const validEmploymentTypes = Object.values(EmploymentType);
-  if (!employmentType || !validEmploymentTypes.includes(employmentType as EmploymentType)) {
-    res.status(400).json({ error: 'employmentType is required.', validEmploymentTypes });
-    return;
-  }
-
-  if (!expirationDate || Number.isNaN(Date.parse(expirationDate))) {
-    res.status(400).json({ error: 'A valid expirationDate is required.' });
-    return;
-  }
-
-  const parsedExpirationDate = new Date(expirationDate);
-  if (parsedExpirationDate.getTime() <= Date.now()) {
-    res.status(400).json({ error: 'expirationDate must be in the future.' });
-    return;
-  }
-
-  if (!Types.ObjectId.isValid(userId)) {
-    res.status(400).json({ error: 'Invalid userId format.' });
-    return;
-  }
-
-  const user = await User.findById(userId);
-  if (!user) {
-    res.status(404).json({ error: 'User not found.' });
-    return;
-  }
-
-  let normalizedExtraFields;
   try {
-    normalizedExtraFields = normalizeExtraFields(extraFields);
-  } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
-    return;
-  }
+    const actor = await actorFromRequest(req);
+    const prepared = await prepareOnboardingInviteWithAttachments(actor, {
+      userId: input.userId,
+      ttl: input.ttl,
+      location: input.location,
+      department: input.department,
+      employmentType: input.employmentType,
+      company: input.company,
+      cc: input.cc,
+      bcc: input.bcc,
+      extraContent: input.extraContent,
+      extraContentMarkdown: input.extraContentMarkdown,
+      expirationDate: input.expirationDate,
+      sheetId: input.sheetId,
+      driveId: input.driveId,
+      extraFields: input.extraFields,
+      title: input.title,
+    }, attachmentIds);
+    const { auth, user } = await createInvitedOnboarding(actor, prepared);
 
-  if (sheetId) {
-    if (!Types.ObjectId.isValid(sheetId)) {
-      res.status(400).json({ error: 'Invalid sheet.' });
-      return;
-    }
-    if (!(await SheetConfig.exists({ _id: sheetId }))) {
-      res.status(404).json({ error: 'That Google Sheet is no longer set up.' });
-      return;
-    }
-  }
-  if (driveId) {
-    if (!Types.ObjectId.isValid(driveId)) {
-      res.status(400).json({ error: 'Invalid Drive sync.' });
-      return;
-    }
-    if (!(await DriveConfig.exists({ _id: driveId }))) {
-      res.status(404).json({ error: 'That Drive sync is no longer set up.' });
-      return;
-    }
-  }
-
-  let attachments;
-  if (attachmentIds?.length) {
-    try {
-      attachments = await resolveAdminAttachments(attachmentIds, req.admin!._id as Types.ObjectId);
-    } catch (err) {
-      console.error('[admin/register-onboarding] attachment resolution failed', err);
-      res.status(400).json({ error: 'One or more attachments could not be found. Please re-attach and try again.' });
-      return;
-    }
-  }
-
-  try {
-    const onboardingKey = randomUUID();
-    const toArray = (v: string | string[] | undefined) => (v ? (Array.isArray(v) ? v : [v]) : undefined);
-
-    const auth = await OnboardingAuth.create({
-      onboardingKey,
-      user: user._id,
-      ttl,
-      location: location as OfficeLocation,
-      department: department as Department,
-      employmentType: employmentType as EmploymentType,
-      company: company as Company,
-      expirationDate: parsedExpirationDate,
-      cc: toArray(cc),
-      bcc: toArray(bcc),
-      extraContent: extraContentMarkdown,
-      sheetConfig: sheetId || undefined,
-      driveConfig: driveId || undefined,
-      extraFields: normalizedExtraFields.length ? normalizedExtraFields : undefined,
-      title: title?.trim() || undefined,
-      attachmentIds: attachmentIds?.length ? attachmentIds : undefined,
-    });
-
-    const baseUrl = company == Company.NKSRT ? (process.env.ONBOARDING_BASE_URL_DUBAI??"https://nksresearchtech.com")  : (process.env.ONBOARDING_BASE_URL ?? 'https://nksecurities.com');
-    const onboardingUrl = `${baseUrl}/verify-onboarding.html?id=${onboardingKey}`;
-
-    const toAddr = (v: string) => ({ address: v });
-    const normalizeAddr = (v: string | string[] | undefined) =>
-      v ? (Array.isArray(v) ? v.map(toAddr) : toAddr(v)) : undefined;
-
-    const sender = getSenderByCompany(auth.company);
-    const invitee = `${user.firstName} ${user.lastName}`.trim();
-    const customTitle = title?.trim();
-    const inviteSubject = customTitle
-      ? `${invitee} | ${customTitle}`
-      : `${invitee} | Complete your onboarding - ${getCompanyName(auth.company)}`;
-
-    let invite;
-    try {
-      invite = await getEmailEngineByCompany(auth.company).send(
-        new OnboardingInviteEmail(
-          { name: `${user.firstName} ${user.lastName}`, address: user.email },
-          {
-            firstName: user.firstName,
-            onboardingUrl,
-            extraContent: extraContent ? sanitizeHtml(extraContent, EMAIL_SANITIZE_OPTIONS) : undefined,
-          },
-          {
-            from: sender,
-            cc: buildCc([cc, defaultOnboardingCc()], user.email),
-            bcc: normalizeAddr(bcc),
-            subject: inviteSubject,
-            attachments,
-          },
-        ),
-        { onboardingAuth: auth._id as Types.ObjectId, user: user._id as Types.ObjectId, createdBy: req.admin!._id as Types.ObjectId },
-      );
-    } catch (sendErr) {
-      await OnboardingAuth.deleteOne({ _id: auth._id }).catch(() => undefined);
-      await recordNotification({
-        type: 'invite_failed',
-        severity: 'error',
-        title: 'Onboarding invite could not be sent',
-        message: `The invite to ${invitee} (${user.email}) failed to send, so no onboarding was created. ${(sendErr as Error).message}`,
-        user: user._id as Types.ObjectId,
-      });
-      console.error('[admin/register-onboarding] invite send failed, rolled back', sendErr);
-      res.status(502).json({ error: 'The invite email could not be sent, so the onboarding was not created. Please try again.' });
-      return;
-    }
-
-    await notifyOnboardingRegistered(auth._id as Types.ObjectId);
-
-    await auditFromRequest(req, AuditAction.OnboardingCreated, {
-      target: { type: 'onboarding', id: (auth._id as object).toString(), label: `${invitee} (${user.email})` },
-      meta: { company: auth.company, location: auth.location },
-    });
-
-    if (invite?.messageId) {
-      await OnboardingAuth.updateOne(
-        { _id: auth._id },
-        { inviteMessageId: invite.messageId, inviteSubject },
-      ).catch((err) => console.error('[admin/register-onboarding] could not store invite message id', err));
-    }
-
-    res.status(201).json({
+    sendServiceResult(res, 201, {
       id: (auth._id as object).toString(),
       onboardingKey: auth.onboardingKey,
       userId: (user._id as object).toString(),
@@ -525,9 +352,8 @@ router.post('/register-onboarding', requireAdminAuth, requirePermission(Permissi
       company: auth.company,
       expirationDate: auth.expirationDate,
     });
-  } catch (err: unknown) {
-    console.error('[admin/register-onboarding]', err);
-    res.status(500).json({ error: 'Failed to register onboarding.' });
+  } catch (err) {
+    handleServiceError(res, err, 'admin/register-onboarding', 'Failed to register onboarding.');
   }
 });
 
@@ -1124,36 +950,12 @@ router.get(
   requirePermission(Permission.ViewNotifications),
   async (req: Request, res: Response) => {
     try {
+      const actor = await actorFromRequest(req);
       const limit = Math.min(Math.max(parseInt(String((req.query as { limit?: string }).limit ?? ''), 10) || 50, 1), 200);
-      const [items, unread] = await Promise.all([
-        Notification.find()
-          .populate<{ user: IUser }>('user', 'firstName lastName email')
-          .sort({ createdAt: -1 })
-          .limit(limit)
-          .lean(),
-        Notification.countDocuments({ read: false }),
-      ]);
-
-      res.json({
-        unread,
-        notifications: items.map((n) => {
-          const user = n.user as unknown as IUser | undefined;
-          return {
-            id: (n._id as object).toString(),
-            type: n.type,
-            severity: n.severity,
-            title: n.title,
-            message: n.message,
-            read: n.read,
-            createdAt: n.createdAt,
-            person: user ? { name: `${user.firstName ?? ''} ${user.lastName ?? ''}`.trim(), email: user.email } : null,
-            onboardingId: n.onboardingAuth ? (n.onboardingAuth as object).toString() : null,
-          };
-        }),
-      });
+      const result = await listNotifications(actor, { limit });
+      sendServiceResult(res, 200, { unread: result.unread, notifications: result.items });
     } catch (err) {
-      console.error('[admin/notifications]', err);
-      res.status(500).json({ error: 'Failed to fetch notifications.' });
+      handleServiceError(res, err, 'admin/notifications', 'Failed to fetch notifications.');
     }
   },
 );
@@ -1166,17 +968,13 @@ router.post(
     const { ids } = req.body as { ids?: string[] };
 
     try {
-      if (Array.isArray(ids) && ids.length) {
-        const valid = ids.filter((id) => Types.ObjectId.isValid(id));
-        await Notification.updateMany({ _id: { $in: valid } }, { read: true });
-      } else {
-        await Notification.updateMany({ read: false }, { read: true });
-      }
-      const unread = await Notification.countDocuments({ read: false });
-      res.json({ unread });
+      const actor = await actorFromRequest(req);
+      const result = Array.isArray(ids) && ids.length
+        ? await markNotificationsRead(actor, { ids })
+        : await markAllNotificationsRead(actor);
+      sendServiceResult(res, 200, { unread: result.unread });
     } catch (err) {
-      console.error('[admin/notifications/mark-read]', err);
-      res.status(500).json({ error: 'Failed to update notifications.' });
+      handleServiceError(res, err, 'admin/notifications/mark-read', 'Failed to update notifications.');
     }
   },
 );
@@ -2708,58 +2506,10 @@ router.get('/onboardings/:id/progress', requireAdminAuth, requirePermission(Perm
     }
 
     const data = await OnboardingData.findOne({ onboardingAuthId: auth._id }).lean();
-    const IGNORED = new Set([
-      '_id', '__v', 'userId', 'onboardingAuthId', 'fieldUpdateCounts',
-      'createdAt', 'updatedAt', 'submittedAt',
-      'extraFields',
-    ]);
-
-    const hasValue = (value: unknown): boolean => {
-      if (value === null || value === undefined || value === '') return false;
-      if (Array.isArray(value)) return value.length > 0;
-      if (value instanceof Date) return true;
-      if (typeof value === 'object') return Object.keys(value as object).length > 0;
-      return true;
-    };
-
-    const filled: string[] = [];
-    const documents: string[] = [];
-
-    if (data) {
-      Object.keys(data).forEach((key) => {
-        if (IGNORED.has(key)) return;
-        const value = (data as unknown as Record<string, unknown>)[key];
-        if (!hasValue(value)) return;
-        filled.push(key);
-        if (key.endsWith('Doc')) documents.push(key);
-      });
-    }
-
-    const rawCounts = (data?.fieldUpdateCounts ?? {}) as unknown;
-    const fieldUpdateCounts = rawCounts instanceof Map
-      ? Object.fromEntries(rawCounts)
-      : (rawCounts as Record<string, number>);
-
-    const totalEdits = Object.values(fieldUpdateCounts)
-      .reduce((sum: number, n) => sum + (Number(n) || 0), 0);
-
-    const extraDefs = (auth.extraFields ?? []) as ExtraFieldDef[];
-    const extraStored = data?.extraFields as Map<string, unknown> | Record<string, unknown> | undefined;
-    const readExtra = (key: string) =>
-      extraStored instanceof Map
-        ? extraStored.get(key)
-        : (extraStored as Record<string, unknown> | undefined)?.[key];
-
-    const extraAnswers = extraDefs.map((def) => ({
-      label: def.label,
-      type: def.type,
-      required: def.required,
-      answered: hasValue(readExtra(def.key)),
-    }));
-
-    extraAnswers.forEach((entry) => {
-      if (entry.answered) filled.push(entry.label);
-    });
+    const { filled, documents, fieldUpdateCounts, totalEdits, extraAnswers } = onboardingProgressParts(
+      auth,
+      data as unknown as Record<string, unknown> | null,
+    );
 
     const now = Date.now();
     const isExpired = auth.expired || (!!auth.expirationDate && new Date(auth.expirationDate).getTime() < now);
@@ -2941,53 +2691,18 @@ router.get('/onboardings/:id/register-data', requireAdminAuth, requirePermission
 router.post('/onboardings/:id/remind', requireAdminAuth, requirePermission(Permission.ManageOnboardings), async (req: Request, res: Response) => {
   const { id } = req.params as { id: string };
 
-  if (!Types.ObjectId.isValid(id)) {
-    res.status(400).json({ error: 'Invalid onboarding id.' });
-    return;
-  }
-
   try {
-    const auth = await OnboardingAuth.findById(id).populate<{ user: IUser }>('user', 'firstName lastName email');
-    if (!auth) {
-      res.status(404).json({ error: 'Onboarding not found.' });
-      return;
-    }
-
-    if (auth.completed) {
-      res.status(400).json({ error: 'That onboarding is already complete.' });
-      return;
-    }
-
-    const isExpired = auth.expired || (!!auth.expirationDate && new Date(auth.expirationDate).getTime() < Date.now());
-    if (isExpired) {
-      res.status(400).json({ error: 'That onboarding has expired - send a new link instead.' });
-      return;
-    }
-
-    try {
-      await sendReminderFor(auth);
-    } catch (err) {
-      console.error('[admin/onboardings/:id/remind] send failed', err);
-      res.status(502).json({ error: (err as Error).message || "The reminder couldn't be sent." });
-      return;
-    }
-
-    const updated = await OnboardingAuth.findById(auth._id, { lastReminderAt: 1, reminderCount: 1 }).lean();
-
-    const remindUser = auth.user as IUser | undefined;
-    await auditFromRequest(req, AuditAction.OnboardingReminded, {
-      target: { type: 'onboarding', id: (auth._id as object).toString(), label: remindUser ? remindUser.email : (auth._id as object).toString() },
-    });
-
-    res.json({
-      id: (auth._id as object).toString(),
+    const actor = await actorFromRequest(req);
+    const prepared = await prepareReminder(actor, { onboardingId: id });
+    const result = await sendOnboardingReminder(actor, prepared);
+    sendServiceResult(res, 200, {
+      id: result.id,
       sent: true,
-      lastReminderAt: updated?.lastReminderAt ?? null,
-      reminderCount: updated?.reminderCount ?? 0,
+      lastReminderAt: result.lastReminderAt,
+      reminderCount: result.reminderCount,
     });
   } catch (err) {
-    console.error('[admin/onboardings/:id/remind]', err);
-    res.status(500).json({ error: 'Failed to send the reminder.' });
+    handleServiceError(res, err, 'admin/onboardings/:id/remind', 'Failed to send the reminder.');
   }
 });
 
