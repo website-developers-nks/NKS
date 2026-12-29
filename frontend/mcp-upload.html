@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Upload files for your AI app - NK Securities Research</title>
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+
+  <link rel="icon" href="images/favicons/favicon.ico" sizes="48x48">
+  <link rel="icon" href="images/favicons/favicon.svg" type="image/svg+xml">
+  <link rel="icon" type="image/png" href="images/favicons/favicon-96x96.png" sizes="96x96">
+  <link rel="apple-touch-icon" href="images/favicons/apple-touch-icon.png">
+  <link rel="manifest" href="images/favicons/site.webmanifest">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap">
+
+  <link rel="stylesheet" href="css/styles.css?v=1798554131">
+  <link rel="stylesheet" href="css/accessibility.css?v=1798554131">
+
+  <link rel="stylesheet" href="css/admin.css?v=1798554131">
+  <script src="js/mcp-upload.js?v=1798554131"></script>
+</head>
+<body>
+  <div id="particles-bg"></div>
+
+  <nav class="nav">
+    <div class="nav-container">
+      <div class="nav-left">
+        <a href="index.html" class="nav-logo">
+          <img src="images/logo.webp" alt="NK Securities" class="nav-logo-img">
+          <span class="nav-logo-text">Securities <span>Research</span></span>
+        </a>
+
+        <div class="nav-links">
+          <a href="index.html" class="nav-link">HOME</a>
+          <a href="about.html" class="nav-link">ABOUT</a>
+          <a href="culture.html" class="nav-link">CULTURE</a>
+          <a href="contact.html" class="nav-link">CONTACT</a>
+        </div>
+      </div>
+
+      <div class="nav-actions">
+        <button class="theme-toggle" aria-label="Toggle theme">
+          <svg class="icon-sun" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18a6 6 0 1 1 0-12 6 6 0 0 1 0 12zm0-2a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM11 1h2v3h-2V1zm0 19h2v3h-2v-3zM3.515 4.929l1.414-1.414L7.05 5.636 5.636 7.05 3.515 4.93zM16.95 18.364l1.414-1.414 2.121 2.121-1.414 1.414-2.121-2.121zm2.121-14.85l1.414 1.415-2.121 2.121-1.414-1.414 2.121-2.121zM5.636 16.95l1.414 1.414-2.121 2.121-1.414-1.414 2.121-2.121zM23 11v2h-3v-2h3zM4 11v2H1v-2h3z"/></svg>
+          <svg class="icon-moon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 7a7 7 0 0 0 12 4.9v.1c0 5.523-4.477 10-10 10S2 17.523 2 12 6.477 2 12 2h.1A6.979 6.979 0 0 0 10 7zm-6 5a8 8 0 0 0 15.062 3.762A9 9 0 0 1 8.238 4.938 7.999 7.999 0 0 0 4 12z"/></svg>
+        </button>
+        <a href="open-positions.html" class="nav-cta">Open Positions</a>
+      </div>
+
+      <button type="button" class="nav-hamburger" aria-label="Open menu" aria-expanded="false" aria-controls="mobile-menu">
+        <span aria-hidden="true"></span>
+        <span aria-hidden="true"></span>
+        <span aria-hidden="true"></span>
+      </button>
+    </div>
+  </nav>
+
+  <div class="mobile-menu" id="mobile-menu">
+    <a href="index.html">HOME</a>
+    <a href="about.html">ABOUT</a>
+    <a href="culture.html">CULTURE</a>
+    <a href="contact.html">CONTACT</a>
+    <a href="open-positions.html">OPEN POSITIONS</a>
+  </div>
+
+  <main class="admin-section" id="main-content">
+    <div class="container">
+      <p class="sr-only" id="mcpu-announcer" role="status" aria-live="polite" aria-atomic="true"></p>
+
+      <div class="admin-card admin-panel text-center" data-state="loading">
+        <div class="admin-icon is-spinner" aria-hidden="true"></div>
+        <h1 class="display-sm mb-16" tabindex="-1">Checking the upload link…</h1>
+        <p class="body-text">Hold tight while we check the link from your AI app.</p>
+      </div>
+
+      <div class="admin-card admin-panel text-center" data-state="problem" hidden>
+        <div class="admin-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M12 7v5l3 2"/>
+          </svg>
+        </div>
+        <h1 class="display-sm mb-16" tabindex="-1" id="mcpu-problem-title">This link cannot be used</h1>
+        <p class="body-text" id="mcpu-problem-message">Ask your AI app for a new upload link.</p>
+      </div>
+
+      <div class="admin-card admin-panel mcpu-card" data-state="ready" hidden>
+        <div class="admin-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 16V4"/>
+            <path d="M7 9l5-5 5 5"/>
+            <path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>
+          </svg>
+        </div>
+        <h1 class="display-sm mb-16 text-center" tabindex="-1">Upload files</h1>
+        <p class="body-text text-center">Uploading for <strong id="mcpu-admin"></strong> via <strong id="mcpu-client"></strong>.</p>
+
+        <dl class="mcpa-details">
+          <dt id="mcpu-purpose-label">Purpose</dt>
+          <dd id="mcpu-purpose"></dd>
+          <dt>Link expires</dt>
+          <dd id="mcpu-expires"></dd>
+          <dt>Files uploaded</dt>
+          <dd id="mcpu-count"></dd>
+          <dt>Each file up to</dt>
+          <dd id="mcpu-limit"></dd>
+        </dl>
+
+        <input type="file" id="mcpu-file" multiple aria-label="Choose files to upload" hidden>
+        <button type="button" class="mcpu-drop" id="mcpu-drop" aria-describedby="mcpu-drop-sub mcpu-notice">
+          <span class="mcpu-drop-main">Drop files here or choose files</span>
+          <span class="mcpu-drop-sub" id="mcpu-drop-sub"></span>
+        </button>
+        <p class="mcpu-notice" id="mcpu-notice"></p>
+
+        <ul class="mcpu-files" id="mcpu-files" aria-label="Files you chose"></ul>
+
+        <p class="mcpu-note">You can close this page and go back to your AI app once files are uploaded.</p>
+      </div>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="container">
+      <div class="footer-top">
+        <span class="footer-logo">NK Securities Research</span>
+        <div class="footer-links">
+          <a href="privacy-policy.html">Privacy Policy</a>
+          <a href="files/CSR-Policy-Docs.pdf">CSR Policy</a>
+        </div>
+      </div>
+
+      <div class="footer-middle">
+        <p>SEBI Regd. No: INZ000206920</p>
+      </div>
+
+      <div class="footer-bottom">
+        <p class="footer-copyright">© 2026 NK Securities Research</p>
+        <p class="footer-disclaimer">NK Securities Research is a proprietary trading company. We do not have any clients and do not accept outside funds. Please do not transfer funds to any person claiming to be associated with NK Securities Research.</p>
+      </div>
+    </div>
+  </footer>
+
+  <script src="js/vendor/three.min.js?v=1798554131"></script>
+  <script src="js/bundle-b.js?v=1798554131"></script>
+
+</body>
+</html>

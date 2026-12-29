@@ -188,6 +188,7 @@
       placeholder.textContent = 'Select a user…';
       placeholder.disabled = true;
       placeholder.selected = true;
+      placeholder.defaultSelected = true;
       userIdSelect.appendChild(placeholder);
 
       users.forEach(function (user) {
@@ -199,10 +200,12 @@
       });
     }
 
+    var usersReady = Promise.resolve();
+
     function loadUserList(selectUserId) {
       setUserSelectMessage('Loading users…');
 
-      fetch(API_BASE + '/get-user-list', {
+      usersReady = fetch(API_BASE + '/get-user-list', {
         method: 'GET',
         credentials: 'include',
         headers: { 'Accept': 'application/json' }
@@ -225,6 +228,7 @@
           console.error('[register-onboarding] get-user-list failed:', err);
           setUserSelectMessage('Could not load users');
         });
+      return usersReady;
     }
 
     var titleInput = document.getElementById('ro-title');
@@ -782,7 +786,7 @@
       roAttachments = roAttachments.filter(function (a) { return a !== att; });
       renderAttachmentsList();
 
-      if (!att.id) return;
+      if (!att.id || att.kept) return;
 
       fetch(API_BASE + '/attachments/' + encodeURIComponent(att.id), {
         method: 'DELETE',
@@ -879,6 +883,11 @@
           return;
         }
 
+        if (openDraft) {
+          sendOpenDraft();
+          return;
+        }
+
         var cc = parseEmailListInput(document.getElementById('ro-cc').value);
         var bcc = parseEmailListInput(document.getElementById('ro-bcc').value);
         var extraContentRaw = document.getElementById('ro-extra-content').value.trim();
@@ -944,6 +953,605 @@
             registerOnboardingSubmitBtn.textContent = originalText;
           });
       });
+    }
+
+    var DRAFTS_URL = API_BASE + '/onboarding-drafts';
+    var DRAFTS_PAGE_SIZE = 25;
+    var draftsBody = document.getElementById('ro-drafts-body');
+    var draftsTable = document.getElementById('ro-drafts-table');
+    var draftsMessage = document.getElementById('ro-drafts-message');
+    var draftsMoreBtn = document.getElementById('ro-drafts-more');
+    var draftsSendBtn = document.getElementById('ro-drafts-send');
+    var draftsResults = document.getElementById('ro-drafts-results');
+    var draftsTitle = document.getElementById('ro-drafts-title');
+    var draftBanner = document.getElementById('ro-draft-banner');
+    var draftBannerText = document.getElementById('ro-draft-banner-text');
+    var draftCloseBtn = document.getElementById('ro-draft-close');
+    var saveDraftBtn = document.getElementById('ro-save-draft-btn');
+    var submitDefaultText = registerOnboardingSubmitBtn ? registerOnboardingSubmitBtn.textContent.replace(/\s+/g, ' ').trim() : 'Register Onboarding';
+    var openDraft = null;
+    var draftsCache = [];
+    var draftsCursor = null;
+    var draftsLoading = false;
+
+    function jsonRequest(method, url, body) {
+      var options = { method: method, credentials: 'include', headers: { 'Accept': 'application/json' } };
+      if (body !== undefined) {
+        options.headers['Content-Type'] = 'application/json';
+        options.body = JSON.stringify(body);
+      }
+      return fetch(url, options).then(parseJson);
+    }
+
+    function errorText(result, fallback) {
+      return (result && result.data && typeof result.data.error === 'string' && result.data.error) || fallback;
+    }
+
+    function formatIst(value) {
+      var date = new Date(value);
+      if (!value || isNaN(date.getTime())) return '';
+      return date.toLocaleString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true
+      }) + ' IST';
+    }
+
+    function personLabel(person) {
+      if (!person) return 'Unknown person';
+      return person.name ? person.name + ' (' + person.email + ')' : person.email;
+    }
+
+    function preparedBy(draft) {
+      var admin = draft.createdBy ? (draft.createdBy.name || draft.createdBy.email) : 'An admin';
+      if (draft.createdVia === 'ai') return admin + ' via AI (' + (draft.mcpClientName || 'AI app') + ')';
+      return admin;
+    }
+
+    var COMPANY_LABELS = {
+      nksecurities: 'NKSR',
+      'nk securities research & tech': 'NKSRT'
+    };
+
+    function draftStatusNote(draft) {
+      if (draft.needsAttention) return draft.attention || 'This draft needs attention.';
+      if (draft.missing && draft.missing.length) return 'Missing: ' + draft.missing.join(', ');
+      return 'Ready to send';
+    }
+
+    function selectedDraftIds() {
+      return Array.prototype.map.call(draftsBody.querySelectorAll('input[type="checkbox"]:checked'), function (box) {
+        return box.value;
+      });
+    }
+
+    function syncSendSelected() {
+      var count = selectedDraftIds().length;
+      draftsSendBtn.disabled = count === 0;
+      draftsSendBtn.textContent = count ? 'Send selected (' + count + ')' : 'Send selected';
+    }
+
+    function cell(row, text, tag) {
+      var el = document.createElement(tag || 'td');
+      if (tag === 'th') el.setAttribute('scope', 'row');
+      if (text !== undefined && text !== null) el.textContent = text;
+      row.appendChild(el);
+      return el;
+    }
+
+    function renderDraftRow(draft) {
+      var row = document.createElement('tr');
+      row.dataset.draftId = draft.id;
+      if (draft.needsAttention) row.className = 'is-attention';
+
+      var selectCell = cell(row);
+      if (!draft.needsAttention) {
+        var box = document.createElement('input');
+        box.type = 'checkbox';
+        box.value = draft.id;
+        box.className = 'ro-draft-check';
+        box.setAttribute('aria-label', 'Select the draft for ' + personLabel(draft.person));
+        box.addEventListener('change', syncSendSelected);
+        selectCell.appendChild(box);
+      }
+
+      var personCell = cell(row, null, 'th');
+      var name = document.createElement('span');
+      name.className = 'ro-draft-person';
+      name.textContent = draft.person ? (draft.person.name || draft.person.email) : 'Unknown person';
+      personCell.appendChild(name);
+      if (draft.person && draft.person.name) {
+        var email = document.createElement('span');
+        email.className = 'ro-draft-email';
+        email.textContent = draft.person.email;
+        personCell.appendChild(email);
+      }
+
+      cell(row, draft.company ? (COMPANY_LABELS[draft.company] || draft.company) : 'Not set');
+      cell(row, preparedBy(draft));
+      cell(row, formatIst(draft.createdAt));
+      cell(row, String((draft.attachments || []).length));
+      var statusCell = cell(row, draftStatusNote(draft));
+      statusCell.className = draft.needsAttention ? 'ro-draft-status is-attention' : (draft.missing && draft.missing.length ? 'ro-draft-status is-missing' : 'ro-draft-status');
+
+      var actions = cell(row);
+      actions.className = 'ro-draft-actions';
+      if (!draft.needsAttention) {
+        var openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'onboarding-row-btn';
+        openBtn.textContent = 'Open';
+        openBtn.setAttribute('aria-label', 'Open the draft for ' + personLabel(draft.person));
+        openBtn.addEventListener('click', function () { openDraftById(draft.id); });
+        actions.appendChild(openBtn);
+
+        var deleteBtn = document.createElement('button');
+        deleteBtn.type = 'button';
+        deleteBtn.className = 'onboarding-row-btn is-danger';
+        deleteBtn.textContent = 'Delete';
+        deleteBtn.setAttribute('aria-label', 'Delete the draft for ' + personLabel(draft.person));
+        deleteBtn.addEventListener('click', function () { deleteDraft(draft); });
+        actions.appendChild(deleteBtn);
+      }
+
+      draftsBody.appendChild(row);
+    }
+
+    function renderDrafts() {
+      draftsBody.textContent = '';
+      draftsCache.forEach(renderDraftRow);
+      draftsTable.hidden = draftsCache.length === 0;
+      draftsMessage.hidden = draftsCache.length !== 0;
+      if (!draftsCache.length) draftsMessage.textContent = 'No drafts waiting. Use Save as draft below to keep an onboarding for later.';
+      draftsMoreBtn.hidden = !draftsCursor;
+      syncSendSelected();
+    }
+
+    function loadDrafts(more) {
+      if (draftsLoading) return Promise.resolve();
+      draftsLoading = true;
+      var url = DRAFTS_URL + '?status=&limit=' + DRAFTS_PAGE_SIZE;
+      if (more && draftsCursor) url += '&cursor=' + encodeURIComponent(draftsCursor);
+      if (!more) {
+        draftsMessage.hidden = draftsCache.length !== 0;
+        if (!draftsCache.length) draftsMessage.textContent = 'Loading drafts…';
+      }
+
+      return jsonRequest('GET', url)
+        .then(function (result) {
+          if (handleApiFailure(result)) return;
+          if (result.status !== 200 || !result.data || !Array.isArray(result.data.drafts)) {
+            draftsCache = more ? draftsCache : [];
+            renderDrafts();
+            draftsMessage.hidden = false;
+            draftsMessage.textContent = errorText(result, 'Could not load drafts.');
+            return;
+          }
+          var kept = more ? selectedDraftIds() : [];
+          draftsCache = more ? draftsCache.concat(result.data.drafts) : result.data.drafts;
+          draftsCursor = result.data.nextCursor || null;
+          renderDrafts();
+          kept.forEach(function (id) {
+            var box = draftsBody.querySelector('input[value="' + id + '"]');
+            if (box) box.checked = true;
+          });
+          syncSendSelected();
+        })
+        .catch(function (err) {
+          console.error('[register-onboarding] drafts fetch failed:', err);
+          draftsMessage.hidden = false;
+          draftsMessage.textContent = 'Could not load drafts.';
+        })
+        .finally(function () { draftsLoading = false; });
+    }
+
+    draftsMoreBtn.addEventListener('click', function () { loadDrafts(true); });
+
+    var confirmModal = document.getElementById('ro-confirm-modal');
+    var confirmTitle = document.getElementById('ro-confirm-title');
+    var confirmMessage = document.getElementById('ro-confirm-message');
+    var confirmList = document.getElementById('ro-confirm-list');
+    var confirmOkBtn = document.getElementById('ro-confirm-ok');
+    var confirmResolver = null;
+    var confirmReturnFocus = null;
+
+    function settleConfirm(value) {
+      if (confirmModal.hidden) return;
+      confirmModal.hidden = true;
+      var resolve = confirmResolver;
+      confirmResolver = null;
+      if (confirmReturnFocus && document.contains(confirmReturnFocus)) confirmReturnFocus.focus();
+      confirmReturnFocus = null;
+      if (resolve) resolve(value);
+    }
+
+    function askConfirm(opts) {
+      return new Promise(function (resolve) {
+        confirmReturnFocus = document.activeElement;
+        confirmResolver = resolve;
+        confirmTitle.textContent = opts.title;
+        confirmMessage.textContent = opts.message || '';
+        confirmList.textContent = '';
+        (opts.items || []).forEach(function (item) {
+          var li = document.createElement('li');
+          li.textContent = item;
+          confirmList.appendChild(li);
+        });
+        confirmList.hidden = !(opts.items && opts.items.length);
+        confirmOkBtn.textContent = opts.confirmLabel || 'Confirm';
+        confirmOkBtn.classList.toggle('is-danger', !!opts.danger);
+        confirmModal.hidden = false;
+        confirmOkBtn.focus();
+      });
+    }
+
+    Array.prototype.forEach.call(confirmModal.querySelectorAll('[data-confirm-cancel]'), function (el) {
+      el.addEventListener('click', function () { settleConfirm(false); });
+    });
+    confirmOkBtn.addEventListener('click', function () { settleConfirm(true); });
+
+    document.addEventListener('keydown', function (event) {
+      if (confirmModal.hidden) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        settleConfirm(false);
+        return;
+      }
+      if (event.key === 'Tab') {
+        var cancelBtn = document.getElementById('ro-confirm-cancel');
+        var target = document.activeElement === confirmOkBtn ? cancelBtn : confirmOkBtn;
+        event.preventDefault();
+        event.stopPropagation();
+        target.focus();
+      }
+    }, true);
+
+    function focusDraftsTitle() {
+      if (draftsTitle) draftsTitle.focus();
+    }
+
+    function deleteDraft(draft) {
+      askConfirm({
+        title: 'Delete this draft?',
+        message: 'The draft for ' + personLabel(draft.person) + ' will be removed. Nothing has been sent to them.',
+        confirmLabel: 'Delete draft',
+        danger: true
+      }).then(function (ok) {
+        if (!ok) return;
+        jsonRequest('DELETE', DRAFTS_URL + '/' + encodeURIComponent(draft.id))
+          .then(function (result) {
+            if (handleApiFailure(result)) return;
+            if (result.status !== 200) {
+              showToast(errorText(result, 'Could not delete the draft.'), 'error');
+              loadDrafts();
+              return;
+            }
+            showToast('Draft deleted.', 'success');
+            if (openDraft && openDraft.id === draft.id) resetToBlankForm();
+            loadDrafts().then(focusDraftsTitle);
+          })
+          .catch(function (err) {
+            console.error('[register-onboarding] draft delete failed:', err);
+            showToast('Could not delete the draft.', 'error');
+          });
+      });
+    }
+
+    function resultLine(entry) {
+      var who = personLabel(entry.person);
+      if (entry.status === 'sent') return who + ': sent' + (entry.error ? ' (' + entry.error + ')' : '.');
+      if (entry.status === 'not_reached') return who + ': not reached in time, still a draft. Send it again.';
+      return who + ': not sent. ' + (entry.error || 'The invite could not be sent.');
+    }
+
+    function showSendResults(data) {
+      draftsResults.textContent = '';
+      var summary = document.createElement('p');
+      summary.className = 'ro-drafts-summary';
+      var parts = [data.sent + ' sent'];
+      if (data.failed) parts.push(data.failed + ' failed');
+      if (data.notReached) parts.push(data.notReached + ' not reached');
+      summary.textContent = 'Send selected: ' + parts.join(', ') + '.';
+      draftsResults.appendChild(summary);
+
+      var list = document.createElement('ul');
+      list.className = 'ro-drafts-result-list';
+      (data.results || []).forEach(function (entry) {
+        var li = document.createElement('li');
+        li.className = 'is-' + entry.status.replace('_', '-');
+        li.textContent = resultLine(entry);
+        list.appendChild(li);
+      });
+      draftsResults.appendChild(list);
+    }
+
+    draftsSendBtn.addEventListener('click', function () {
+      var ids = selectedDraftIds();
+      if (!ids.length) return;
+      var people = ids.map(function (id) {
+        var draft = draftsCache.filter(function (d) { return d.id === id; })[0];
+        return draft ? personLabel(draft.person) : id;
+      });
+      askConfirm({
+        title: ids.length === 1 ? 'Send 1 onboarding invite?' : 'Send ' + ids.length + ' onboarding invites?',
+        message: 'Each person gets their invite email now. Drafts with missing details are skipped and stay drafts.',
+        items: people,
+        confirmLabel: ids.length === 1 ? 'Send invite' : 'Send invites'
+      }).then(function (ok) {
+        if (!ok) return;
+        draftsSendBtn.disabled = true;
+        draftsSendBtn.textContent = 'Sending…';
+        draftsResults.textContent = 'Sending ' + ids.length + (ids.length === 1 ? ' invite…' : ' invites…');
+        jsonRequest('POST', DRAFTS_URL + '/send', { ids: ids })
+          .then(function (result) {
+            if (handleApiFailure(result)) return;
+            if (result.status !== 200 || !result.data || !Array.isArray(result.data.results)) {
+              draftsResults.textContent = errorText(result, 'Could not send the drafts.');
+              return;
+            }
+            showSendResults(result.data);
+            if (openDraft && result.data.results.some(function (r) { return r.id === openDraft.id && r.status === 'sent'; })) {
+              resetToBlankForm();
+            }
+          })
+          .catch(function (err) {
+            console.error('[register-onboarding] send selected failed:', err);
+            draftsResults.textContent = 'Could not send the drafts. Check the onboardings list before trying again.';
+          })
+          .finally(function () { loadDrafts(); });
+      });
+    });
+
+    function setSelectValue(id, value) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      el.value = value || '';
+      if (el.value !== (value || '')) el.value = '';
+    }
+
+    function dateInputValue(value) {
+      if (!value) return '';
+      var date = new Date(value);
+      return isNaN(date.getTime()) ? '' : date.toISOString().slice(0, 10);
+    }
+
+    function listValue(id) {
+      var parsed = parseEmailListInput(document.getElementById(id).value);
+      if (!parsed) return [];
+      return Array.isArray(parsed) ? parsed : [parsed];
+    }
+
+    function draftPayload() {
+      var value = function (id) { return document.getElementById(id).value.trim(); };
+      var ttl = sessionLengthToSeconds(document.getElementById('ro-ttl').value);
+      var markdown = extraContentInput.value.trim();
+      return {
+        userId: value('ro-user-id'),
+        company: value('ro-company') || null,
+        location: value('ro-location') || null,
+        department: value('ro-department') || null,
+        employmentType: value('ro-employment-type') || null,
+        expirationDate: value('ro-expiration-date') || null,
+        ttl: ttl && ttl > 0 ? ttl : null,
+        title: titleInput && titleInput.value.trim() ? titleInput.value.trim() : null,
+        extraContent: markdown ? markdownToHtml(markdown) : null,
+        extraContentMarkdown: markdown || null,
+        cc: listValue('ro-cc'),
+        bcc: listValue('ro-bcc'),
+        attachmentIds: roAttachments.filter(function (a) { return a.id; }).map(function (a) { return a.id; }),
+        extraFields: extraFieldsDraft.length ? extraFieldsDraft : null,
+        sheetId: sheetSelect && sheetSelect.value ? sheetSelect.value : null,
+        driveId: driveSelect && driveSelect.value ? driveSelect.value : null
+      };
+    }
+
+    function putOpenDraft() {
+      return jsonRequest('PUT', DRAFTS_URL + '/' + encodeURIComponent(openDraft.id), draftPayload());
+    }
+
+    function showDraftMode(draft) {
+      openDraft = draft;
+      draftBannerText.textContent = 'Editing draft prepared by ' + preparedBy(draft) + ' for ' + personLabel(draft.person) + ' — Save keeps it as a draft, Send sends the invite.';
+      draftBanner.hidden = false;
+      saveDraftBtn.textContent = 'Save draft';
+      registerOnboardingSubmitBtn.textContent = 'Send invite';
+      roAttachments.forEach(function (att) { if (att.id) att.kept = true; });
+    }
+
+    function hideDraftMode() {
+      openDraft = null;
+      draftBanner.hidden = true;
+      draftBannerText.textContent = '';
+      saveDraftBtn.textContent = 'Save as draft';
+      registerOnboardingSubmitBtn.textContent = submitDefaultText;
+    }
+
+    function clearFormFields() {
+      registerOnboardingForm.reset();
+      resetAttachments();
+      resetExtraFieldsDraft();
+      if (templateSelect) templateSelect.value = '';
+    }
+
+    function resetToBlankForm() {
+      hideDraftMode();
+      clearFormFields();
+      clearFormStatus(registerOnboardingStatus);
+      if (sheetSelect) sheetSelect.value = '';
+      if (driveSelect) driveSelect.value = '';
+      syncInviteSubjectPlaceholder();
+    }
+
+    draftCloseBtn.addEventListener('click', function () {
+      resetToBlankForm();
+      document.getElementById('ro-company').focus();
+    });
+
+    function fillFormFromDraft(draft) {
+      clearFormFields();
+      clearFormStatus(registerOnboardingStatus);
+      setSelectValue('ro-company', draft.company);
+      setSelectValue('ro-location', draft.location);
+      setSelectValue('ro-department', draft.department);
+      setSelectValue('ro-employment-type', draft.employmentType);
+      if (draft.ttl) document.getElementById('ro-ttl').value = secondsToSessionLength(draft.ttl);
+      document.getElementById('ro-expiration-date').value = dateInputValue(draft.expirationDate);
+      if (titleInput) titleInput.value = draft.title || '';
+      document.getElementById('ro-cc').value = (draft.cc || []).join(', ');
+      document.getElementById('ro-bcc').value = (draft.bcc || []).join(', ');
+      extraContentInput.value = draft.extraContentMarkdown || draft.extraContent || '';
+
+      extraFieldsDraft = (draft.extraFields || []).map(function (f) {
+        return { label: f.label, type: f.type, required: !!f.required, help: f.help,
+          maxLength: f.maxLength, min: f.min, max: f.max, options: f.options };
+      });
+      renderExtraFields();
+
+      roAttachments = (draft.attachments || []).map(function (a) {
+        return { id: a.id, originalName: a.originalName, sizeBytes: a.sizeBytes, kept: true };
+      });
+      renderAttachmentsList();
+
+      loadSheets(draft.sheetId || undefined);
+      loadDriveConfigs(draft.driveId || undefined);
+
+      var userId = draft.person ? draft.person.id : '';
+      usersReady.then(function () {
+        if (!userId) return;
+        var exists = Array.prototype.some.call(userIdSelect.options, function (o) { return o.value === userId; });
+        if (!exists) {
+          var opt = document.createElement('option');
+          opt.value = userId;
+          opt.textContent = draft.person.name ? draft.person.name + ' — ' + draft.person.email : draft.person.email;
+          userIdSelect.appendChild(opt);
+        }
+        userIdSelect.value = userId;
+        syncInviteSubjectPlaceholder();
+      });
+
+      showDraftMode(draft);
+      syncInviteSubjectPlaceholder();
+    }
+
+    function openDraftById(id) {
+      jsonRequest('GET', DRAFTS_URL + '/' + encodeURIComponent(id))
+        .then(function (result) {
+          if (handleApiFailure(result)) return;
+          if (result.status !== 200 || !result.data || !result.data.id) {
+            showToast(errorText(result, 'Could not open the draft.'), 'error');
+            loadDrafts();
+            return;
+          }
+          if (result.data.status !== 'draft') {
+            showToast('This draft was already sent.', 'error');
+            loadDrafts();
+            return;
+          }
+          fillFormFromDraft(result.data);
+          draftBanner.scrollIntoView({ block: 'start', behavior: 'smooth' });
+          draftBanner.focus({ preventScroll: true });
+        })
+        .catch(function (err) {
+          console.error('[register-onboarding] draft fetch failed:', err);
+          showToast('Could not open the draft.', 'error');
+        });
+    }
+
+    function saveDraft() {
+      clearFormStatus(registerOnboardingStatus);
+      if (!document.getElementById('ro-user-id').value.trim()) {
+        setFormStatus(registerOnboardingStatus, 'Choose the user this onboarding is for before saving a draft.', 'error');
+        document.getElementById('ro-user-id').focus();
+        return;
+      }
+      if (roAttachmentsUploading > 0) {
+        setFormStatus(registerOnboardingStatus, 'Please wait for attachments to finish uploading.', 'error');
+        return;
+      }
+      if (roAttachments.some(function (a) { return a.error; })) {
+        setFormStatus(registerOnboardingStatus, 'Remove the failed attachment(s) before saving.', 'error');
+        return;
+      }
+
+      var wasOpen = !!openDraft;
+      var originalText = saveDraftBtn.textContent;
+      saveDraftBtn.disabled = true;
+      registerOnboardingSubmitBtn.disabled = true;
+      saveDraftBtn.textContent = 'Saving…';
+
+      var request = wasOpen ? putOpenDraft() : jsonRequest('POST', DRAFTS_URL, draftPayload());
+      request
+        .then(function (result) {
+          if (handleApiFailure(result)) return;
+          if ((result.status === 200 || result.status === 201) && result.data && result.data.id) {
+            showDraftMode(result.data);
+            originalText = saveDraftBtn.textContent;
+            var missing = result.data.missing || [];
+            setFormStatus(registerOnboardingStatus, (wasOpen ? 'Draft updated.' : 'Draft saved.') +
+              (missing.length ? ' Still needed before sending: ' + missing.join(', ') + '.' : ' It is ready to send.'), 'success');
+            loadDrafts();
+            return;
+          }
+          setFormStatus(registerOnboardingStatus, errorText(result, 'Could not save the draft.'), 'error');
+          if (result.status === 409 || result.status === 404) loadDrafts();
+        })
+        .catch(function (err) {
+          console.error('[register-onboarding] draft save failed:', err);
+          setFormStatus(registerOnboardingStatus, 'Could not save the draft. Please try again.', 'error');
+        })
+        .finally(function () {
+          saveDraftBtn.disabled = false;
+          registerOnboardingSubmitBtn.disabled = false;
+          saveDraftBtn.textContent = originalText;
+        });
+    }
+
+    saveDraftBtn.addEventListener('click', saveDraft);
+
+    function sendOpenDraft() {
+      var draftId = openDraft.id;
+      registerOnboardingSubmitBtn.disabled = true;
+      saveDraftBtn.disabled = true;
+      registerOnboardingSubmitBtn.textContent = 'Sending…';
+
+      putOpenDraft()
+        .then(function (saved) {
+          if (handleApiFailure(saved)) return null;
+          if (saved.status !== 200 || !saved.data || !saved.data.id) {
+            setFormStatus(registerOnboardingStatus, errorText(saved, 'Could not save the draft before sending.'), 'error');
+            if (saved.status === 409 || saved.status === 404) loadDrafts();
+            return null;
+          }
+          openDraft = saved.data;
+          return jsonRequest('POST', DRAFTS_URL + '/' + encodeURIComponent(draftId) + '/send');
+        })
+        .then(function (result) {
+          if (!result || handleApiFailure(result)) return;
+          if (result.status === 200 && result.data && result.data.status === 'sent') {
+            var who = personLabel(result.data.person || (openDraft && openDraft.person));
+            resetToBlankForm();
+            setFormStatus(registerOnboardingStatus, 'Onboarding invite sent to ' + who + '. The draft is marked as sent and its onboarding is in the onboardings list.', 'success');
+            loadDrafts();
+            return;
+          }
+          setFormStatus(registerOnboardingStatus, errorText(result, 'Could not send the invite. The draft was saved.'), 'error');
+          loadDrafts();
+        })
+        .catch(function (err) {
+          console.error('[register-onboarding] draft send failed:', err);
+          setFormStatus(registerOnboardingStatus, 'Something went wrong while sending. Check the onboardings list before trying again.', 'error');
+          loadDrafts();
+        })
+        .finally(function () {
+          registerOnboardingSubmitBtn.disabled = false;
+          saveDraftBtn.disabled = false;
+          registerOnboardingSubmitBtn.textContent = openDraft ? 'Send invite' : submitDefaultText;
+        });
     }
 
     var previewFormBtn = document.getElementById('ro-preview-form-btn');
@@ -1093,6 +1701,7 @@
           }
 
           showPanel('ro-content-panel');
+          loadDrafts();
 
           var from = getParam('from');
           loadTemplates();

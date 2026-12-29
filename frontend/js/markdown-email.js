@@ -20,12 +20,37 @@
     TD: 'border:1px solid #ddd;padding:6px 10px;'
   };
 
+  var UNSAFE_TAGS = 'script,style,iframe,frame,frameset,object,embed,applet,link,meta,base,form,input,button,textarea,select,option,svg,math,template,noscript,audio,video,source,track,portal';
+  var URL_ATTRS = ['href', 'src', 'xlink:href', 'action', 'formaction', 'background', 'poster', 'srcset'];
+
+  function safeUrl(name, value) {
+    var compact = String(value).replace(/[\u0000-\u0020\u007f-\u009f]/g, '').toLowerCase();
+    if (/^(https?:|mailto:|tel:|#|\/)/.test(compact) || !/^[a-z][a-z0-9+.-]*:/.test(compact)) return true;
+    return name === 'src' && /^data:image\/(png|gif|jpe?g|webp);/.test(compact);
+  }
+
+  function stripUnsafe(root) {
+    Array.prototype.forEach.call(root.querySelectorAll(UNSAFE_TAGS), function (el) {
+      if (el.parentNode) el.parentNode.removeChild(el);
+    });
+    Array.prototype.forEach.call(root.querySelectorAll('*'), function (el) {
+      Array.prototype.slice.call(el.attributes).forEach(function (attr) {
+        var name = attr.name.toLowerCase();
+        if (name.indexOf('on') === 0 || name === 'srcdoc' || name === 'formaction' ||
+            (URL_ATTRS.indexOf(name) !== -1 && !safeUrl(name, attr.value))) {
+          el.removeAttribute(attr.name);
+        }
+      });
+    });
+  }
+
   function toEmailHtml(markdown) {
     if (!markdown || typeof marked === 'undefined') return '';
     var html = marked.parse(markdown.trim(), { breaks: true, gfm: true });
 
-    var container = document.createElement('div');
+    var container = document.implementation.createHTMLDocument('').createElement('div');
     container.innerHTML = html;
+    stripUnsafe(container);
 
     Array.prototype.forEach.call(container.querySelectorAll('*'), function (el) {
       var style = EMAIL_INLINE_STYLES[el.tagName];
