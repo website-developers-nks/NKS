@@ -8,6 +8,7 @@ export enum AuditCategory {
   Document = 'document',
   Config = 'config',
   Ai = 'ai',
+  Recruitment = 'recruitment',
 }
 
 export enum AuditAction {
@@ -47,6 +48,9 @@ export enum AuditAction {
   AiToolCalled = 'ai.tool_called',
   AiUploadLinkCreated = 'ai.upload_link_created',
   AiFileUploaded = 'ai.file_uploaded',
+
+  CvDownloaded = 'cv.downloaded',
+  CvStatusChanged = 'cv.status_changed',
 }
 
 export type AuditOutcome = 'success' | 'failure';

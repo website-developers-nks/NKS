@@ -76,7 +76,9 @@
     manage_drive: { label: 'Manage Google Drive', hint: 'Choose the Drive folders uploaded documents are filed into' },
     manage_slack: { label: 'Manage Slack Notifications', hint: 'Connect channels and choose which events are posted' },
     view_notifications: { label: 'View Notifications', hint: 'See the in-app alerts feed (integration failures and other events)' },
-    view_audit_logs: { label: 'View Audit Logs', hint: 'See the record of admin actions and sign-ins' }
+    view_audit_logs: { label: 'View Audit Logs', hint: 'See the record of admin actions and sign-ins' },
+    use_ai_connector: { label: 'Use AI connector', hint: 'Connect an AI app such as Claude to the admin dashboard' },
+    view_cv_submissions: { label: 'View CV Submissions', hint: 'See CVs sent from the Open Positions page, open the files and set their status' }
   };
 
   function permissionLabel(key) {

@@ -8,6 +8,7 @@ import {
   ContactEmail,
   CvSubmissionEmail,
 } from '../email';
+import { markCvEmailed, storeCvSubmission } from '../services/admin/cv-submissions.service';
 
 const router = Router();
 
@@ -180,15 +181,34 @@ router.post('/cv', cvLimiter, parseCv, async (req: Request, res: Response) => {
     return;
   }
 
-  if (cgpa < CV_MIN_CGPA) {
-    res.json({ ok: true });
+  const belowCutoff = cgpa < CV_MIN_CGPA;
+  const inbox = process.env.RECRUITMENT_INBOX;
+  if (!belowCutoff && !inbox) {
+    console.error('[email/cv] RECRUITMENT_INBOX is not set');
+    res.status(503).json({ error: 'CV submissions are temporarily unavailable. Please try again later.' });
     return;
   }
 
-  const inbox = process.env.RECRUITMENT_INBOX;
-  if (!inbox) {
-    console.error('[email/cv] RECRUITMENT_INBOX is not set');
-    res.status(503).json({ error: 'CV submissions are temporarily unavailable. Please try again later.' });
+  const filename = safeFilename(candidateName, ext);
+  const contentType = CV_TYPES[ext].mimeTypes[0];
+  const storedId = await storeCvSubmission({
+    name: candidateName,
+    email: candidateEmail,
+    phone,
+    role,
+    college,
+    cgpa,
+    linkedin,
+    message,
+    belowCutoff,
+    file: { buffer: file.buffer, filename, mimeType: contentType },
+  }).catch((err) => {
+    console.error('[email/cv] could not save the submission on the portal', err);
+    return null;
+  });
+
+  if (belowCutoff || !inbox) {
+    res.json({ ok: true });
     return;
   }
 
@@ -204,16 +224,22 @@ router.post('/cv', cvLimiter, parseCv, async (req: Request, res: Response) => {
       linkedin: linkedin || undefined,
       message: message || undefined,
     },
-    { filename: safeFilename(candidateName, ext), content: file.buffer, contentType: CV_TYPES[ext].mimeTypes[0] },
+    { filename, content: file.buffer, contentType },
   );
 
   try {
     await emailEngine.send(email);
-    res.json({ ok: true });
   } catch (err) {
     console.error('[email/cv]', err);
-    res.status(502).json({ error: 'Failed to send your CV.' });
+    if (!storedId) {
+      res.status(502).json({ error: 'Failed to send your CV.' });
+      return;
+    }
+    res.json({ ok: true });
+    return;
   }
+  if (storedId) await markCvEmailed(storedId).catch((err) => console.error('[email/cv] could not mark the submission as emailed', err));
+  res.json({ ok: true });
 });
 
 export default router;

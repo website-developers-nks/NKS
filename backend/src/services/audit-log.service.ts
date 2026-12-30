@@ -40,6 +40,8 @@ const CATEGORY_BY_ACTION: Record<AuditAction, AuditCategory> = {
   [AuditAction.AiToolCalled]: AuditCategory.Ai,
   [AuditAction.AiUploadLinkCreated]: AuditCategory.Ai,
   [AuditAction.AiFileUploaded]: AuditCategory.Ai,
+  [AuditAction.CvDownloaded]: AuditCategory.Recruitment,
+  [AuditAction.CvStatusChanged]: AuditCategory.Recruitment,
 };
 
 export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
@@ -73,6 +75,8 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   [AuditAction.AiToolCalled]: 'AI tool used',
   [AuditAction.AiUploadLinkCreated]: 'AI upload link created',
   [AuditAction.AiFileUploaded]: 'File uploaded through AI link',
+  [AuditAction.CvDownloaded]: 'Opened a CV',
+  [AuditAction.CvStatusChanged]: 'Changed a CV submission status',
 };
 
 export const AUDIT_CATEGORY_LABELS: Record<AuditCategory, string> = {
@@ -83,6 +87,7 @@ export const AUDIT_CATEGORY_LABELS: Record<AuditCategory, string> = {
   [AuditCategory.Document]: 'Documents',
   [AuditCategory.Config]: 'Integrations',
   [AuditCategory.Ai]: 'AI',
+  [AuditCategory.Recruitment]: 'Recruitment',
 };
 
 export interface AuditActor {

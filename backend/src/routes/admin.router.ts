@@ -109,6 +109,7 @@ import {
   markNotificationsRead,
 } from '../services/admin/notifications.service';
 import { checkAdminPassword, loginLimiter, passwordMatches, sendLoginOtp, verifyLoginOtp } from '../services/admin/login.service';
+import { CvListInput, cvFileLink, listCvSubmissions, setCvStatus } from '../services/admin/cv-submissions.service';
 import { listAllGrants, listMyGrants, revokeAllGrantsForAdmin, revokeGrant } from '../services/admin/ai-grants.service';
 
 const router = Router();
@@ -352,6 +353,35 @@ router.post('/register-onboarding', requireAdminAuth, requirePermission(Permissi
 });
 
 const manageOnboardings = [requireAdminAuth, requirePermission(Permission.ManageOnboardings)];
+
+const viewCvSubmissions = [requireAdminAuth, requirePermission(Permission.ViewCvSubmissions)];
+
+router.get('/cv-submissions', ...viewCvSubmissions, async (req: Request, res: Response) => {
+  try {
+    const actor = await actorFromRequest(req);
+    sendServiceResult(res, 200, await listCvSubmissions(actor, req.query as CvListInput));
+  } catch (err) {
+    handleServiceError(res, err, 'admin/cv-submissions', 'Failed to load CV submissions.');
+  }
+});
+
+router.patch('/cv-submissions/:id', ...viewCvSubmissions, async (req: Request, res: Response) => {
+  try {
+    const actor = await actorFromRequest(req);
+    sendServiceResult(res, 200, await setCvStatus(actor, String(req.params.id), (req.body ?? {}).status));
+  } catch (err) {
+    handleServiceError(res, err, 'admin/cv-submissions/:id', 'Failed to update the CV submission.');
+  }
+});
+
+router.get('/cv-submissions/:id/file', ...viewCvSubmissions, async (req: Request, res: Response) => {
+  try {
+    const actor = await actorFromRequest(req);
+    sendServiceResult(res, 200, await cvFileLink(actor, String(req.params.id), req.query.download === 'true'));
+  } catch (err) {
+    handleServiceError(res, err, 'admin/cv-submissions/:id/file', 'Failed to generate the CV link.');
+  }
+});
 
 router.get('/onboarding-threads/:userId', ...manageOnboardings, async (req: Request, res: Response) => {
   try {

@@ -17,6 +17,7 @@ export enum Permission {
   ViewNotifications = 'view_notifications',
   ViewAuditLogs = 'view_audit_logs',
   UseAiConnector = 'use_ai_connector',
+  ViewCvSubmissions = 'view_cv_submissions',
 }
 
 export const PERMISSION_LABELS: Record<Permission, string> = {
@@ -36,6 +37,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   [Permission.ViewNotifications]: 'View Notifications',
   [Permission.ViewAuditLogs]: 'View Audit Logs',
   [Permission.UseAiConnector]: 'Use AI connector',
+  [Permission.ViewCvSubmissions]: 'View CV Submissions',
 };
 
 export interface IPermissionGroup extends Document {
