@@ -104,7 +104,7 @@ export interface DraftView {
   updatedAt: Date;
 }
 
-const DASHBOARD_ONLY_KEYS = ['extraFields', 'sheetId', 'driveId', 'extraContent', 'ttl'] as const;
+const DASHBOARD_ONLY_KEYS = ['extraFields', 'extraContent', 'ttl'] as const;
 
 function isAi(actor: AdminActor): boolean {
   return actor.via?.kind === 'mcp';
@@ -203,7 +203,7 @@ function refuseDashboardOnly(actor: AdminActor, input: DraftInput): void {
   if (used.length) {
     throw new ServiceError(
       400,
-      'Custom questions, Google Sheet/Drive sync and the session length can only be set by an admin when opening the draft in the dashboard.',
+      'Custom questions and the session length can only be set by an admin when opening the draft in the dashboard.',
       'dashboard_only',
     );
   }
@@ -731,4 +731,20 @@ async function recordSent(draftId: Types.ObjectId, onboardingId: string): Promis
     console.error('[onboarding-drafts] invite sent but the onboarding id could not be saved on the draft', err);
     return false;
   }
+}
+
+export interface IntegrationTargets {
+  sheets: { id: string; name: string; tabName: string; spreadsheetTitle: string | null }[];
+  drives: { id: string; name: string }[];
+}
+
+export async function integrationTargets(): Promise<IntegrationTargets> {
+  const [sheets, drives] = await Promise.all([
+    SheetConfig.find().sort({ name: 1 }).select('name tabName spreadsheetTitle').lean(),
+    DriveConfig.find().sort({ name: 1 }).select('name').lean(),
+  ]);
+  return {
+    sheets: sheets.map((sheet) => ({ id: String(sheet._id), name: sheet.name, tabName: sheet.tabName, spreadsheetTitle: sheet.spreadsheetTitle ?? null })),
+    drives: drives.map((drive) => ({ id: String(drive._id), name: drive.name })),
+  };
 }

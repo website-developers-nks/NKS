@@ -27,6 +27,8 @@ import { McpToken } from '../../src/db/models/mcp-token.model';
 import { McpUsage } from '../../src/db/models/mcp-usage.model';
 import { McpConfirmation } from '../../src/db/models/mcp-confirmation.model';
 import { OnboardingDraft } from '../../src/db/models/onboarding-draft.model';
+import { SheetConfig } from '../../src/db/models/sheet-config.model';
+import { DriveConfig } from '../../src/db/models/drive-config.model';
 import { RateLimitHit } from '../../src/db/models/rate-limit-hit.model';
 import { AuditLog, AuditAction, AuditCategory } from '../../src/db/models/audit-log.model';
 import { getMcpConfig } from '../../src/mcp/config';
@@ -42,6 +44,7 @@ const NEW_TOOLS = [
   'list_onboardings',
   'get_onboarding_progress',
   'list_onboarding_drafts',
+  'list_onboarding_integrations',
   'create_onboarding_draft',
   'update_onboarding_draft',
   'delete_onboarding_draft',
@@ -222,7 +225,8 @@ test('the onboarding, notification and audit tools are listed with the right ann
     assert.match(String(tools.get(name)?.description), /You cannot send onboarding invites/);
   }
   const createDescription = String(tools.get('create_onboarding_draft')?.description);
-  assert.match(createDescription, /ask the user in one message for everything they have not already given/);
+  assert.match(createDescription, /call list_onboarding_integrations, then ask the user in one message for everything they have not already given/);
+  assert.match(createDescription, /which Google Sheet should record the answers and which Google Drive sync should file the documents/);
   assert.match(createDescription, /company, office, department, employment type and link expiry date \(all required, never guess them\)/);
   assert.match(createDescription, /documents attached \(use create_upload_link\), an extra message, a custom subject, CC or BCC/);
   assert.match(createDescription, /CSV/);
@@ -331,6 +335,8 @@ const COMPLETE = {
   department: Department.Tech,
   employmentType: EmploymentType.FullTime,
   expirationDate: '2099-01-15',
+  sheetId: null,
+  driveId: null,
   userAnsweredOptionalItems: true,
 };
 
@@ -339,7 +345,7 @@ test('create_onboarding_draft refuses a draft with a required field missing or t
   const before = await OnboardingDraft.countDocuments({});
   const { tools } = await client.listTools();
   const schema = tools.find((tool) => tool.name === 'create_onboarding_draft')?.inputSchema as { required?: string[] };
-  for (const field of ['company', 'location', 'department', 'employmentType', 'expirationDate', 'userAnsweredOptionalItems']) {
+  for (const field of ['company', 'location', 'department', 'employmentType', 'expirationDate', 'sheetId', 'driveId', 'userAnsweredOptionalItems']) {
     assert.ok(schema.required?.includes(field), `${field} should be required`);
     const args: Record<string, unknown> = { userId: String(cara._id), ...COMPLETE };
     delete args[field];
@@ -371,7 +377,9 @@ test('create_onboarding_draft saves a complete draft by email, sends nothing and
   assert.deepEqual(out.missing, []);
   assert.equal(out.ready, true);
   assert.deepEqual(out.notIncluded, [
-    'Session length (default 10:00), custom questions and Google Sheet/Drive sync can only be set by the admin when opening the draft in the dashboard',
+    'Session length (default 10:00) and custom questions can only be set by the admin when opening the draft in the dashboard',
+    'Not recorded in a Google Sheet',
+    'Documents not filed to Google Drive',
     'No attachments (use create_upload_link to add files)',
     'Default subject ("<name> | Complete your onboarding - <company>")',
     'No extra CC',
@@ -391,6 +399,42 @@ test('create_onboarding_draft saves a complete draft by email, sends nothing and
   const toolAudit = await AuditLog.findOne({ action: AuditAction.AiToolCalled, 'meta.tool': 'create_onboarding_draft' }).lean();
   assert.equal(toolAudit?.meta?.outcome, 'success');
   assert.ok(!JSON.stringify(toolAudit).includes('your laptop'));
+});
+
+test('the AI lists the Sheet and Drive integrations and sets them on a draft', async () => {
+  const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
+  const sheet = await SheetConfig.create({ name: 'Joiners 2027', spreadsheetId: 'sheet-abc', tabName: 'Interns', spreadsheetTitle: 'HR tracker' });
+  const drive = await DriveConfig.create({ name: 'HR documents' });
+  const listed = await ok(client, 'list_onboarding_integrations', {});
+  assert.deepEqual(listed.sheets, [{ id: String(sheet._id), name: 'Joiners 2027', tabName: 'Interns', spreadsheetTitle: 'HR tracker' }]);
+  assert.deepEqual(listed.drives, [{ id: String(drive._id), name: 'HR documents' }]);
+  assert.ok(!JSON.stringify(listed).includes('sheet-abc'));
+
+  const created = await call(client, 'create_onboarding_draft', { userId: String(cara._id), ...COMPLETE, sheetId: String(sheet._id), driveId: String(drive._id) });
+  assert.ok(!created.isError, text(created));
+  const out = created.structuredContent as Structured;
+  assert.deepEqual(out.draft.sheet, { id: String(sheet._id), name: 'Joiners 2027' });
+  assert.deepEqual(out.draft.drive, { id: String(drive._id), name: 'HR documents' });
+  assert.ok(!out.notIncluded.includes('Not recorded in a Google Sheet'));
+  assert.ok(!out.notIncluded.includes('Documents not filed to Google Drive'));
+  assert.match(text(created), /Google Sheet: Joiners 2027/);
+  assert.match(text(created), /Google Drive: HR documents/);
+  const stored = await OnboardingDraft.findById(out.draft.id).lean();
+  assert.equal(String(stored?.sheetId), String(sheet._id));
+  assert.equal(String(stored?.driveId), String(drive._id));
+
+  const cleared = await ok(client, 'update_onboarding_draft', { draftId: out.draft.id, sheetId: null, driveId: null });
+  assert.equal(cleared.draft.sheet, null);
+  assert.equal(cleared.draft.drive, null);
+  assert.ok(cleared.notIncluded.includes('Not recorded in a Google Sheet'));
+
+  const unknown = await call(client, 'create_onboarding_draft', { userId: String(cara._id), ...COMPLETE, sheetId: String(new Types.ObjectId()) });
+  assert.equal(unknown.isError, true);
+  assert.match(text(unknown), /That Google Sheet is no longer set up/);
+
+  await OnboardingDraft.deleteOne({ _id: out.draft.id });
+  await SheetConfig.deleteMany({});
+  await DriveConfig.deleteMany({});
 });
 
 test('update and delete work only on the AI\'s own drafts for the same admin', async () => {

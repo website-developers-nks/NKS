@@ -52,7 +52,7 @@ The admin's permissions are re-read on every call. If they lose a permission, th
 5. **Ask before destructive steps.** Ask before `remove_group_member`, `cancel_scheduled_email`, `delete_onboarding_draft`, and `set_group_fields` when it would remove fields (that also removes those fields' values).
 6. **Things you cannot see or do.** Send the user to the dashboard for:
    - sending onboarding invites and reminders (you only prepare drafts);
-   - custom questions and Google Sheet/Drive sync on an onboarding (the admin adds them when opening the draft);
+   - custom questions and the session length on an onboarding (the admin sets them when opening the draft);
    - onboarding answers and onboarding documents (or their names), onboarding links and keys, OTPs and passwords;
    - files the admin uploaded in the dashboard (you can only attach files uploaded through your own upload link, see section 5);
    - deleting users, creating admins, changing permissions or permission groups, changing passwords, expiring onboardings;
@@ -77,6 +77,7 @@ Call `whoami` first in a new conversation. It returns the admin, their permissio
 | `list_onboardings` | List onboardings by status and date, with `reminderCount` and `lastReminderAt` | View Onboarding List, View Onboarding Results, Manage Onboardings |
 | `get_onboarding_progress` | See which fields are filled or missing (labels only, never answers), reminders sent and the last reminder time | View Onboarding List, View Onboarding Results |
 | `list_onboarding_drafts` | List onboarding drafts waiting to be sent (or already sent), who prepared them and what is missing | Manage Onboardings, View Onboarding List |
+| `list_onboarding_integrations` | List the Google Sheets and Google Drive syncs a draft can use, to ask the user which (or none) | Manage Onboardings |
 | `list_email_templates` | List saved email bodies | Manage Onboardings, Manage Users, Email Users |
 | `list_conversations` | List emails and invites you can reply to for a person | Email Users |
 | `list_sent_emails` | List a person's or a group's emails (status filter, paging) | Email Users |
@@ -149,17 +150,18 @@ Only files uploaded through a link created in **this** connection can be attache
 
 ## 5a. Onboarding drafts
 
-You cannot send onboarding invites. You prepare **drafts**; an admin finds them under View Onboardings in the dashboard (marked **Draft**), opens them, can edit them, add custom questions and Google Sheet/Drive sync, and sends each one from the form, one at a time, only once nothing is missing and there are no problems.
+You cannot send onboarding invites. You prepare **drafts**; an admin finds them under View Onboardings in the dashboard (marked **Draft**), opens them, can edit them, add custom questions or change the session length, and sends each one from the form, one at a time, only once nothing is missing and there are no problems.
 
 1. Before creating anything, ask the user in one message for everything they have not already given:
    - required, never guessed: company, office (location), department, employment type, link expiry date;
+   - integrations, always asked: which Google Sheet records the answers and which Google Drive sync files the documents, or none. Call `list_onboarding_integrations` first and name the ones that are set up;
    - optional, but always asked: documents to attach (via an upload link), extra message (Markdown), custom subject, CC, BCC.
-2. Wait for the answers, then call `create_onboarding_draft` once with `userId` or `email` (create the user with `create_user` first if needed), every required field, any optional items the user wants, and `userAnsweredOptionalItems: true`. The tool refuses a call without the required fields or without `userAnsweredOptionalItems: true`, so every draft you create is complete.
+2. Wait for the answers, then call `create_onboarding_draft` once with `userId` or `email` (create the user with `create_user` first if needed), every required field, `sheetId` and `driveId` (an id from `list_onboarding_integrations`, or `null` for none), any optional items the user wants, and `userAnsweredOptionalItems: true`. The tool refuses a call without the required fields, without `sheetId`/`driveId` or without `userAnsweredOptionalItems: true`, so every draft you create is complete.
 3. Show the user the returned summary:
    - `missing`: fields still needed before the draft can be sent. It is empty for drafts you create; it can list fields on drafts an admin saved from the dashboard.
    - `problems`: values that are set but must be fixed before it can be sent (for example "Link expiry date has passed", "CC has an invalid email: x"). Read them out.
    - `ready`: true when an admin can send it from the dashboard as it is.
-   - `notIncluded`: for example "Session length (default 10:00), custom questions and Google Sheet/Drive sync can only be set by the admin when opening the draft in the dashboard", "No attachments (use create_upload_link to add files)", "No extra message", "No extra CC".
+   - `notIncluded`: for example "Session length (default 10:00) and custom questions can only be set by the admin when opening the draft in the dashboard", "Not recorded in a Google Sheet", "Documents not filed to Google Drive", "No attachments (use create_upload_link to add files)", "No extra message", "No extra CC".
 4. Tell the user that nothing was sent and that an admin opens the draft from View Onboardings and sends it.
 
 `update_onboarding_draft` changes only the fields you pass (an empty text or empty list removes a value; `attachmentIds` replaces the attached files). You can change or delete only drafts created through the AI for the same admin that are not sent yet; others are refused with `draft_not_editable`, sent drafts with `draft_sent`. Drafts do not count toward the 20 sends per hour.
@@ -220,7 +222,7 @@ A failed tool call returns `isError: true` with a plain-language message in the 
 | `mailbox_unavailable` | The mail server could not be reached for reply recovery | Try later. |
 | `attachment_not_allowed` | An `attachmentId` is not a file uploaded through a link from this connection | Use `create_upload_link` and `list_upload_link_files`. |
 | `draft_not_editable`, `draft_sent` | The draft is not yours to change, or was already sent | Tell the user; an admin can change it in the dashboard. |
-| `dashboard_only` | Custom questions, Sheet/Drive sync or session length were sent for a draft | Only an admin can set these in the dashboard. |
+| `dashboard_only` | Custom questions or session length were sent for a draft | Only an admin can set these in the dashboard. |
 | `internal_error` | Unexpected server error | Retry once at most, then tell the user. |
 
 Plus the send-specific reasons in section 5.
@@ -242,9 +244,9 @@ Plus the send-specific reasons in section 5.
 You cannot send reminders. Use the `pending_onboardings_report` prompt (or `list_onboardings` with status pending) to show who is pending, idle days, `reminderCount` and `lastReminderAt`. Explain that the daily job at 9:30 AM IST reminds idle people automatically and that an admin can press **Remind** on the Onboardings page to send one now. If the user wants a custom message instead, offer a normal email with `preview_email_to_user` or `preview_group_email` (with `onlyMembers`).
 
 **"Here is a CSV of new joiners, onboard them."**
-1. Ask once, up front, for the details shared by all rows unless the CSV has them, and which differ per person: company, office, department, employment type, link expiry (all required), and the optional items (extra message, custom subject, CC, BCC, documents). Explain that you prepare drafts and an admin sends them.
+1. Ask once, up front, for the details shared by all rows unless the CSV has them, and which differ per person: company, office, department, employment type, link expiry (all required), the Google Sheet and Drive sync (or none), and the optional items (extra message, custom subject, CC, BCC, documents). Explain that you prepare drafts and an admin sends them.
 2. For each row, `search_users` by email. If the person exists, use them and flag it (skip them if `search_users` shows their latest onboarding is already pending or completed, unless the user says otherwise). If not, `create_user` with email, first name and last name.
-3. For each person, `create_onboarding_draft` with every required field and `userAnsweredOptionalItems: true`. If shared documents are needed, create one upload link first and reuse its `attachmentId`s for every draft.
+3. For each person, `create_onboarding_draft` with every required field, `sheetId`, `driveId` and `userAnsweredOptionalItems: true`. If shared documents are needed, create one upload link first and reuse its `attachmentId`s for every draft.
 4. Report per row: user created or existing, draft id, and any `problems`.
 5. Tell the user to open View Onboardings, where the drafts are marked **Draft**, open each draft, check it, fix anything listed, and press **Send invite**. Drafts are sent one at a time. Drafts do not count toward the 20 sends per hour.
 

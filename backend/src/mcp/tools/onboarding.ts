@@ -4,7 +4,7 @@ import { Company, Department, EmploymentType, OfficeLocation } from '../../db/mo
 import * as onboardingService from '../../services/admin/onboarding.service';
 import { OnboardingListItem } from '../../services/admin/onboarding.service';
 import * as draftsService from '../../services/admin/onboarding-drafts.service';
-import { DraftInput, DraftView } from '../../services/admin/onboarding-drafts.service';
+import { DraftInput, DraftView, IntegrationTargets } from '../../services/admin/onboarding-drafts.service';
 import { McpContext } from '../context';
 import { ToolDef, defineTool } from '../tool-registry';
 import {
@@ -30,6 +30,7 @@ export const onboardingToolDeps = {
   updateDraft: draftsService.updateDraft,
   deleteDraft: draftsService.deleteDraft,
   listDrafts: draftsService.listDrafts,
+  integrationTargets: draftsService.integrationTargets,
 };
 
 const LIST_PERMISSIONS = [Permission.ViewOnboardingList, Permission.ViewOnboardingResults, Permission.ManageOnboardings];
@@ -213,7 +214,7 @@ export const getOnboardingProgressTool = defineTool({
 const AI_CANNOT_SEND =
   'You cannot send onboarding invites: you only prepare drafts. An admin finds each draft under View Onboardings in the dashboard (marked Draft), opens it and sends it from the form, one draft at a time, only once nothing is missing and there are no problems.';
 
-const DASHBOARD_EXTRAS = 'Session length (default 10:00), custom questions and Google Sheet/Drive sync can only be set by the admin when opening the draft in the dashboard';
+const DASHBOARD_EXTRAS = 'Session length (default 10:00) and custom questions can only be set by the admin when opening the draft in the dashboard';
 
 const draftStatusEnum = z.enum(['draft', 'sent']);
 
@@ -233,6 +234,13 @@ const expirationDateInput = z
   .regex(DATE_FILTER, 'Use a date like 2027-01-15 or a date-time with an offset like 2027-01-15T18:00:00+05:30.')
   .describe(`When the onboarding link stops working. A plain date means the end of that day in IST (23:59:59). It must be in the future. ${ASK_NEVER_GUESS}`);
 
+const sheetIdInput = objectId('Google Sheet')
+  .nullable()
+  .describe('Google Sheet that records this person\'s answers when they finish, from list_onboarding_integrations. null means do not record in a sheet. Ask the user; never pick one for them.');
+const driveIdInput = objectId('Google Drive sync')
+  .nullable()
+  .describe('Google Drive sync that files this person\'s documents when they finish, from list_onboarding_integrations. null means do not file documents. Ask the user; never pick one for them.');
+
 const optionalDraftFields = {
   title: z.string().trim().max(200).optional().describe('Custom subject after the person\'s name. Default "Complete your onboarding - <company>". Empty text removes it.'),
   extraContent: z.string().max(20000).optional().describe('Optional extra message in Markdown, shown in the email above the link. Empty text removes it.'),
@@ -247,6 +255,8 @@ const draftFields = {
   department: departmentInput.optional(),
   employmentType: employmentTypeInput.optional(),
   expirationDate: expirationDateInput.optional(),
+  sheetId: sheetIdInput.optional(),
+  driveId: driveIdInput.optional(),
   ...optionalDraftFields,
 };
 
@@ -256,6 +266,8 @@ const createDraftFields = {
   department: departmentInput,
   employmentType: employmentTypeInput,
   expirationDate: expirationDateInput,
+  sheetId: sheetIdInput,
+  driveId: driveIdInput,
   ...optionalDraftFields,
   userAnsweredOptionalItems: z
     .literal(true)
@@ -279,6 +291,8 @@ const draftOutput = z.object({
   attachments: attachedFilesOutput,
   hasCustomQuestions: z.boolean(),
   hasSheetOrDriveSync: z.boolean(),
+  sheet: z.object({ id: z.string(), name: z.string() }).nullable().describe('Google Sheet that records the answers, or null.'),
+  drive: z.object({ id: z.string(), name: z.string() }).nullable().describe('Google Drive sync that files the documents, or null.'),
   preparedBy: z.string().describe('"<admin>" or "<admin> via AI (<client>)".'),
   createdVia: z.enum(['dashboard', 'ai']),
   createdAt: dateIST,
@@ -306,7 +320,13 @@ function preparedBy(view: DraftView): string {
   return view.createdVia === 'ai' ? `${name} via AI (${view.mcpClientName ?? 'unknown app'})` : name;
 }
 
-function draftOut(view: DraftView, withContent: boolean) {
+function targetOf(id: string | null, list: { id: string; name: string }[]) {
+  if (!id) return null;
+  const found = list.find((item) => item.id === id);
+  return { id, name: found ? found.name : 'No longer set up' };
+}
+
+function draftOut(view: DraftView, withContent: boolean, targets: IntegrationTargets) {
   const out: Record<string, unknown> = {
     id: view.id,
     status: view.status,
@@ -323,6 +343,8 @@ function draftOut(view: DraftView, withContent: boolean) {
     attachments: view.attachments.map((file) => ({ attachmentId: file.id, name: file.originalName, size: file.sizeBytes })),
     hasCustomQuestions: view.extraFields.length > 0,
     hasSheetOrDriveSync: Boolean(view.sheetId || view.driveId),
+    sheet: targetOf(view.sheetId, targets.sheets),
+    drive: targetOf(view.driveId, targets.drives),
     preparedBy: preparedBy(view),
     createdVia: view.createdVia,
     createdAt: toDateIST(view.createdAt),
@@ -340,7 +362,9 @@ function draftOut(view: DraftView, withContent: boolean) {
 
 function draftNotIncluded(view: DraftView): string[] {
   const items: string[] = [];
-  if (!view.extraFields.length && !view.sheetId && !view.driveId) items.push(DASHBOARD_EXTRAS);
+  if (!view.extraFields.length) items.push(DASHBOARD_EXTRAS);
+  if (!view.sheetId) items.push('Not recorded in a Google Sheet');
+  if (!view.driveId) items.push('Documents not filed to Google Drive');
   if (!view.attachments.length) items.push(NO_ATTACHMENTS_LINE);
   if (!view.extraContentMarkdown?.trim() && !view.extraContent?.trim()) items.push('No extra message');
   if (!view.title) items.push('Default subject ("<name> | Complete your onboarding - <company>")');
@@ -349,12 +373,16 @@ function draftNotIncluded(view: DraftView): string[] {
   return items;
 }
 
-function draftLines(view: DraftView): string[] {
+function draftLines(view: DraftView, targets: IntegrationTargets): string[] {
   const lines = [
     `Person: ${personText(view.person)}`,
     `Company: ${view.company ?? '-'}, office: ${view.location ?? '-'}, department: ${view.department ?? '-'}, type: ${view.employmentType ?? '-'}`,
     `Link expires: ${view.expirationDate ? toDateIST(view.expirationDate).ist : '-'}`,
   ];
+  const sheet = targetOf(view.sheetId, targets.sheets);
+  const drive = targetOf(view.driveId, targets.drives);
+  if (sheet) lines.push(`Google Sheet: ${sheet.name}`);
+  if (drive) lines.push(`Google Drive: ${drive.name}`);
   if (view.title) lines.push(`Subject: ${view.title}`);
   if (view.cc.length) lines.push(`Cc: ${view.cc.join(', ')}`);
   if (view.bcc.length) lines.push(`Bcc: ${view.bcc.join(', ')}`);
@@ -368,13 +396,14 @@ function draftLines(view: DraftView): string[] {
   return lines;
 }
 
-function draftResult(heading: string, view: DraftView) {
+async function draftResult(heading: string, view: DraftView) {
+  const targets = await onboardingToolDeps.integrationTargets();
   const notIncluded = draftNotIncluded(view);
-  const lines = [heading, ...draftLines(view)];
+  const lines = [heading, ...draftLines(view, targets)];
   if (notIncluded.length) lines.push('Not included:', ...notIncluded.map((item) => `- ${item}`));
   lines.push('Nothing was sent. Show this summary to the user. An admin opens the draft from View Onboardings in the dashboard and sends it.');
   return {
-    structured: { draft: draftOut(view, true), missing: view.missing, problems: view.problems, ready: view.ready, notIncluded },
+    structured: { draft: draftOut(view, true, targets), missing: view.missing, problems: view.problems, ready: view.ready, notIncluded },
     summary: lines.join('\n'),
     targetIds: [view.id],
   };
@@ -391,6 +420,8 @@ interface DraftToolInput {
   cc?: string[];
   bcc?: string[];
   attachmentIds?: string[];
+  sheetId?: string | null;
+  driveId?: string | null;
 }
 
 function draftInputOf(input: DraftToolInput): DraftInput {
@@ -405,13 +436,15 @@ function draftInputOf(input: DraftToolInput): DraftInput {
   if (input.cc !== undefined) out.cc = input.cc;
   if (input.bcc !== undefined) out.bcc = input.bcc;
   if (input.attachmentIds !== undefined) out.attachmentIds = input.attachmentIds;
+  if (input.sheetId !== undefined) out.sheetId = input.sheetId;
+  if (input.driveId !== undefined) out.driveId = input.driveId;
   return out;
 }
 
 const draftId = objectId('draft').describe('The draft\'s id (from create_onboarding_draft or list_onboarding_drafts).');
 
 const ASK_DRAFT_OPTIONAL = [
-  'Before calling this, ask the user in one message for everything they have not already given: company, office, department, employment type and link expiry date (all required, never guess them), and whether they want documents attached (use create_upload_link), an extra message, a custom subject, CC or BCC.',
+  'Before calling this, call list_onboarding_integrations, then ask the user in one message for everything they have not already given: company, office, department, employment type and link expiry date (all required, never guess them), which Google Sheet should record the answers and which Google Drive sync should file the documents (or none, naming the ones set up), and whether they want documents attached (use create_upload_link), an extra message, a custom subject, CC or BCC.',
   'Wait for their answers, then call this once with every value. Afterwards show the user the draft summary, including notIncluded and anything listed as problems.',
 ].join(' ');
 
@@ -506,6 +539,7 @@ export const listOnboardingDraftsTool = defineTool({
   audit: 'personal-data',
   handler: async (input: { status?: 'draft' | 'sent'; limit: number; cursor?: string }, ctx: McpContext) => {
     const result = await onboardingToolDeps.listDrafts(ctx.actor, input);
+    const targets = await onboardingToolDeps.integrationTargets();
     const lines = result.drafts.map(
       (view) =>
         `- ${personText(view.person)}: ${view.company ?? 'no company yet'}, prepared by ${preparedBy(view)}, ${view.attachments.length} attachment(s)${view.missing.length ? `, missing ${view.missing.join(', ')}` : ''}${view.problems.length ? `, to fix: ${view.problems.join('; ')}` : ''}${view.ready ? ', ready to send' : ''}${view.status === 'sent' ? `, sent ${view.sentAt ? toDateIST(view.sentAt).ist : ''}` : ''}${view.needsAttention ? `. ${view.attention}` : ''} (id ${view.id})`,
@@ -514,14 +548,45 @@ export const listOnboardingDraftsTool = defineTool({
       ? `Found ${result.total} ${input.status === 'sent' ? 'sent ' : ''}draft(s); showing ${result.drafts.length}:\n${lines.join('\n')}${moreHint(result.nextCursor)}`
       : 'No drafts match.';
     return {
-      structured: { drafts: result.drafts.map((view) => draftOut(view, false)), total: result.total, nextCursor: result.nextCursor },
+      structured: { drafts: result.drafts.map((view) => draftOut(view, false, targets)), total: result.total, nextCursor: result.nextCursor },
       summary,
       counts: { returned: result.drafts.length },
     };
   },
 });
 
+export const listOnboardingIntegrationsTool = defineTool({
+  name: 'list_onboarding_integrations',
+  title: 'List onboarding integrations',
+  description: [
+    'List the Google Sheets that can record a new joiner\'s answers and the Google Drive syncs that can file their documents, as set up under Integrations in the dashboard.',
+    'Call this before create_onboarding_draft and ask the user which sheet and which Drive sync to use for the draft, or none. If none are set up, tell the user and pass null.',
+  ].join(' '),
+  scope: 'admin.read',
+  anyOf: MANAGE,
+  input: {},
+  output: {
+    sheets: z.array(z.object({ id: z.string(), name: z.string(), tabName: z.string(), spreadsheetTitle: z.string().nullable() })),
+    drives: z.array(z.object({ id: z.string(), name: z.string() })),
+  },
+  annotations: READ_ONLY,
+  audit: 'never',
+  handler: async () => {
+    const targets = await onboardingToolDeps.integrationTargets();
+    const sheetLines = targets.sheets.map((sheet) => `- ${sheet.name} (tab ${sheet.tabName}${sheet.spreadsheetTitle ? ` in ${sheet.spreadsheetTitle}` : ''}) (id ${sheet.id})`);
+    const driveLines = targets.drives.map((drive) => `- ${drive.name} (id ${drive.id})`);
+    const summary = [
+      targets.sheets.length ? 'Google Sheets:' : 'No Google Sheets are set up.',
+      ...sheetLines,
+      targets.drives.length ? 'Google Drive syncs:' : 'No Google Drive syncs are set up.',
+      ...driveLines,
+    ].join('\n');
+    return { structured: targets, summary, counts: { returned: targets.sheets.length + targets.drives.length } };
+  },
+});
+
 export const onboardingTools: ToolDef[] = [
+  listOnboardingIntegrationsTool,
   listOnboardingsTool,
   getOnboardingProgressTool,
   listOnboardingDraftsTool,

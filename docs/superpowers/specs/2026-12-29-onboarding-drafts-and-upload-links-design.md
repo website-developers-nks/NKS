@@ -83,10 +83,11 @@ Audit actions: `onboarding.draft_created`, `onboarding.draft_updated`, `onboardi
 
 | Tool | Does |
 |---|---|
-| `create_onboarding_draft` | `userId` or `email`, required company/location/department/employmentType/expirationDate and `userAnsweredOptionalItems: true` (so the AI must ask for every field and about documents, message, subject, CC and BCC before creating), optional title/extraContent/cc/bcc/attachmentIds. Returns the draft summary, `missing` (fields still needed before it can be sent), `problems` (values to fix), `ready` and `notIncluded` ("session length, custom questions and Google Sheet/Drive sync can only be set by the admin when opening the draft"). The description says plainly that the AI cannot send invites: an admin opens drafts from View Onboardings and sends them from the form. |
+| `create_onboarding_draft` | `userId` or `email`, required company/location/department/employmentType/expirationDate, `sheetId` and `driveId` (an id from `list_onboarding_integrations`, or null for none) and `userAnsweredOptionalItems: true` (so the AI must ask for every field, the integrations, and about documents, message, subject, CC and BCC before creating), optional title/extraContent/cc/bcc/attachmentIds. Returns the draft summary, `missing` (fields still needed before it can be sent), `problems` (values to fix), `ready` and `notIncluded` ("session length and custom questions can only be set by the admin when opening the draft", "Not recorded in a Google Sheet", "Documents not filed to Google Drive"). The description says plainly that the AI cannot send invites: an admin opens drafts from View Onboardings and sends them from the form. |
 | `update_onboarding_draft` | Only drafts with `createdVia='ai'` created by the same admin, still in draft status |
 | `delete_onboarding_draft` | Same restriction |
 | `list_onboarding_drafts` | Scope `admin.read`; Manage Onboardings or View Onboarding List. Drafts summary, with status filter. |
+| `list_onboarding_integrations` | Scope `admin.read`; Manage Onboardings. Names (and sheet tab) of the Google Sheets and Drive syncs set up under Integrations, for the AI to ask which to use. |
 
 No confirmation token is needed, because nothing is sent. The tool description tells the AI to ask about optional items first (company, office, department, employment type, expiry, message, CC/BCC, documents) and to show the user the draft summary afterwards. Draft creation does not count toward the send quota.
 

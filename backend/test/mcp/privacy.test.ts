@@ -403,10 +403,13 @@ test('no read or preview tool returns answers, document names, keys, OTPs or pas
     expirationDate: new Date(Date.now() + 10 * DAY).toISOString(),
     title: 'Summer internship',
     extraContent: 'Bring your laptop',
+    sheetId: null,
+    driveId: null,
     userAnsweredOptionalItems: true,
   });
   assert.equal(draft.draft.status, 'draft');
   await call(client, 'list_onboarding_drafts', {});
+  await call(client, 'list_onboarding_integrations', {});
   const link = await call(client, 'create_upload_link', { purpose: 'Privacy check' });
   issued.push(link.url.split('#')[1]);
   await call(client, 'list_upload_link_files', { uploadLinkId: link.uploadLinkId });
