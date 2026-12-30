@@ -189,7 +189,7 @@ test('no token gives 401 with the exact WWW-Authenticate header', async () => {
   assert.equal(res.status, 401);
   assert.equal(res.headers.get('www-authenticate'), `Bearer resource_metadata="${METADATA_URL}", scope="admin.read admin.write"`);
   assert.equal(res.headers.get('access-control-allow-origin'), '*');
-  assert.match((await waitForLog(/^\[mcp\] /)) ?? '', /^\[mcp\] - - error \d+ms$/);
+  assert.match((await waitForLog(/^\[mcp\] /)) ?? '', /^\[mcp\] \S+ - error 401 \d+ms$/);
 });
 
 test('a client that takes its scope from the 401 asks for both scopes, so the consent page can offer actions', async () => {
@@ -205,6 +205,8 @@ test('an unknown token gives 401 invalid_token', async () => {
   assert.equal(body.error, 'invalid_token');
   assert.match(res.headers.get('www-authenticate') ?? '', /^Bearer error="invalid_token"/);
   assert.match(res.headers.get('www-authenticate') ?? '', new RegExp(`resource_metadata="${METADATA_URL}"`));
+  assert.match((await waitForLog(/^\[mcp\] /)) ?? '', /^\[mcp\] \S+ - error 401 \d+ms \(Invalid access token\)$/);
+  assert.ok(!logged.some((entry) => entry.includes('nksa_nope')));
 });
 
 test('protected resource metadata is served at both paths', async () => {
@@ -286,7 +288,7 @@ test('a tool call returns only the declared output and is audited via AI', async
   assert.equal(typeof entry.meta?.durationMs, 'number');
   assert.ok(!JSON.stringify(entry.meta).includes('hello'));
   const line = await waitForLog(/^\[mcp\] test_write_tool /);
-  assert.match(line ?? '', new RegExp(`^\\[mcp\\] test_write_tool ${String(ada._id)} ok \\d+ms$`));
+  assert.match(line ?? '', new RegExp(`^\\[mcp\\] test_write_tool ${String(ada._id)} ok 200 \\d+ms$`));
   assert.ok(!logged.some((entry) => entry.includes('nksa_') || entry.includes('hello')));
 });
 
@@ -536,6 +538,7 @@ test('registration with a redirect outside the allowlist is refused', async () =
   });
   assert.equal(res.status, 400);
   assert.equal(((await res.json()) as { error: string }).error, 'invalid_redirect_uri');
+  assert.match((await waitForLog(/^\[mcp\/oauth\] /)) ?? '', /^\[mcp\/oauth\] register 400 \d+ms \(invalid_redirect_uri\)$/);
 });
 
 test('the global per-IP limiter does not count /api/mcp', async () => {

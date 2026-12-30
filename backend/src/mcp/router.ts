@@ -30,6 +30,8 @@ const SAFE_LABEL = /^[A-Za-z0-9_./-]{1,64}$/;
 interface McpLocals {
   mcpConfig?: McpConfig;
   mcp?: McpContext;
+  rejection?: string;
+  oauthError?: string;
 }
 
 function locals(res: Response): McpLocals {
@@ -150,7 +152,26 @@ function requestLog(req: Request, res: Response, next: NextFunction): void {
     const label = ctx?.stats?.tool ?? rpcLabel(req.body) ?? '-';
     const adminId = ctx ? String(ctx.admin._id) : '-';
     const ok = res.statusCode < 400 && ctx?.stats?.toolOutcome !== 'error';
-    mcpLog(`[mcp] ${label} ${adminId} ${ok ? 'ok' : 'error'} ${Date.now() - started}ms`);
+    const rejection = locals(res).rejection;
+    mcpLog(`[mcp] ${label} ${adminId} ${ok ? 'ok' : 'error'} ${res.statusCode} ${Date.now() - started}ms${rejection ? ` (${rejection})` : ''}`);
+  });
+  next();
+}
+
+const SAFE_OAUTH_ERROR = /^[a-z_]{1,40}$/;
+
+function oauthLog(req: Request, res: Response, next: NextFunction): void {
+  const started = Date.now();
+  const json = res.json.bind(res);
+  res.json = (body?: unknown) => {
+    const code = (body as { error?: unknown } | undefined)?.error;
+    if (typeof code === 'string' && SAFE_OAUTH_ERROR.test(code)) locals(res).oauthError = code;
+    return json(body);
+  };
+  res.on('finish', () => {
+    const step = normalizePath(req.originalUrl.split('?')[0]).split('/').pop() || '-';
+    const error = locals(res).oauthError;
+    mcpLog(`[mcp/oauth] ${step} ${res.statusCode} ${Date.now() - started}ms${error ? ` (${error})` : ''}`);
   });
   next();
 }
@@ -194,6 +215,7 @@ async function bearer(req: Request, res: Response, next: NextFunction): Promise<
     base = await verifyToken(match[1], { config });
   } catch (err) {
     if (err instanceof InvalidTokenError) {
+      locals(res).rejection = err.message;
       unauthorized(res, config, err.message, true);
       return;
     }
@@ -249,7 +271,7 @@ router.use(corsForMcpPaths);
 router.get(PROTECTED_RESOURCE_PATHS, wellKnown(protectedResourceMetadata));
 router.get(AUTHORIZATION_SERVER_PATH, wellKnown(authorizationServerMetadata));
 
-router.use(OAUTH_ENDPOINTS, requireMcpEnabled);
+router.use(OAUTH_ENDPOINTS, oauthLog, requireMcpEnabled);
 router.use(`${OAUTH_BASE}/authorize`, authorizationHandler({ provider, rateLimit: limits.authorize }));
 router.use(`${OAUTH_BASE}/token`, tokenHandler({ provider, rateLimit: limits.token }));
 router.use(
