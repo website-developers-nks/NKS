@@ -17,6 +17,7 @@ import { AdminAttachment } from '../../src/db/models/admin-attachment.model';
 import { McpUploadLink } from '../../src/db/models/mcp-upload-link.model';
 import { AuditLog, AuditAction, AuditCategory } from '../../src/db/models/audit-log.model';
 import { Permission } from '../../src/db/models/permission-group.model';
+import { ScheduledEmail, ScheduledEmailStatus } from '../../src/db/models/scheduled-email.model';
 import { AdminActor, ServiceError } from '../../src/services/admin/actor';
 
 type DraftsService = typeof import('../../src/services/admin/onboarding-drafts.service');
@@ -582,4 +583,78 @@ test('CC and BCC duplicates are dropped ignoring case', async () => {
   assert.deepEqual(draft.cc, ['HR@x.com', 'ops@x.com']);
   assert.deepEqual(draft.bcc, ['a@x.com']);
   await OnboardingDraft.deleteOne({ _id: draft.id });
+});
+
+async function sentEmailTo(user: IUser, subject = 'Welcome to the 2027 intern batch') {
+  return ScheduledEmail.create({
+    user: user._id,
+    title: subject,
+    subject,
+    contentHtml: '<p>hi</p>',
+    scheduledAt: new Date(),
+    sentAt: new Date(),
+    status: ScheduledEmailStatus.Sent,
+    messageId: `<${new Types.ObjectId()}@nks.test>`,
+  });
+}
+
+test('a draft keeps its email thread, shows it, and the send replies in that thread', async () => {
+  const joiner = await User.create({ email: 'wen@x.com', firstName: 'Wen', lastName: 'Li' });
+  const parent = await sentEmailTo(joiner);
+  const draft = await drafts.createDraft(ai(), complete(joiner, { replyToEmailId: String(parent._id), title: 'Ignored subject' }));
+  assert.equal(draft.replyToEmailId, String(parent._id));
+  assert.deepEqual(draft.thread, { id: String(parent._id), subject: 'Welcome to the 2027 intern batch', sentAt: parent.sentAt });
+  assert.equal(draft.ready, true);
+
+  const before = mails.length;
+  const result = await drafts.sendDraft(manager(), draft.id);
+  await waitForMails(before + 1);
+  const mail = mails[mails.length - 1];
+  assert.equal(mail.subject, 'Re: Welcome to the 2027 intern batch');
+  assert.equal(mail.inReplyTo, parent.messageId);
+  const auth = await OnboardingAuth.findById(result.onboardingId).lean();
+  assert.equal(String(auth?.threadEmail), String(parent._id));
+
+  const cleared = await drafts.createDraft(manager(), complete(joiner, { replyToEmailId: String(parent._id) }));
+  const updated = await drafts.updateDraft(manager(), cleared.id, { replyToEmailId: null }, 'merge');
+  assert.equal(updated.replyToEmailId, null);
+  assert.equal(updated.thread, null);
+  await OnboardingDraft.deleteOne({ _id: cleared.id });
+});
+
+test('saving a draft refuses a thread for the Dubai office or one not sent to the person', async () => {
+  const joiner = await User.create({ email: 'xia@x.com', firstName: 'Xia', lastName: 'Wu' });
+  const mine = await sentEmailTo(joiner);
+  const theirs = await sentEmailTo(bob);
+  await assert.rejects(
+    () => drafts.createDraft(ai(), complete(joiner, { location: OfficeLocation.Dubai, replyToEmailId: String(mine._id) })),
+    isServiceError(400, 'thread_not_allowed'),
+  );
+  await assert.rejects(
+    () => drafts.createDraft(ai(), complete(joiner, { replyToEmailId: String(theirs._id) })),
+    isServiceError(404, 'thread_not_found'),
+  );
+  const saved = await drafts.createDraft(manager(), complete(joiner, { replyToEmailId: String(mine._id) }));
+  await assert.rejects(
+    () => drafts.updateDraft(manager(), saved.id, { location: OfficeLocation.Dubai, replyToEmailId: String(mine._id) }, 'merge'),
+    isServiceError(400, 'thread_not_allowed'),
+  );
+  await OnboardingDraft.deleteOne({ _id: saved.id });
+});
+
+test('a draft whose thread no longer fits is listed as a problem and cannot be sent', async () => {
+  const joiner = await User.create({ email: 'yas@x.com', firstName: 'Yas', lastName: 'Khan' });
+  const mine = await sentEmailTo(joiner);
+  const dubai = await rawDraft({ user: joiner._id, location: OfficeLocation.Dubai, replyToEmailId: mine._id });
+  await refusedWith(dubai._id, drafts.DRAFT_THREAD_DUBAI);
+
+  const elsewhere = await rawDraft({ user: joiner._id, replyToEmailId: (await sentEmailTo(bob))._id });
+  await refusedWith(elsewhere._id, drafts.DRAFT_THREAD_GONE);
+
+  const gone = await rawDraft({ user: joiner._id, replyToEmailId: new Types.ObjectId() });
+  const view = await drafts.getDraft(manager(), String(gone._id));
+  assert.deepEqual(view.problems, [drafts.DRAFT_THREAD_GONE]);
+  assert.equal(view.thread, null);
+  await refusedWith(gone._id, drafts.DRAFT_THREAD_GONE);
+  await OnboardingDraft.deleteMany({ _id: { $in: [dubai._id, elsewhere._id, gone._id] } });
 });

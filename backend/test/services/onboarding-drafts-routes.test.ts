@@ -117,7 +117,7 @@ test('save, list, open, update, send and delete drafts through the dashboard API
   assert.deepEqual(Object.keys(draft).sort(), [
     'attachments', 'attention', 'bcc', 'cc', 'company', 'createdAt', 'createdBy', 'createdVia', 'department', 'driveId', 'employmentType',
     'expirationDate', 'extraContent', 'extraContentMarkdown', 'extraFields', 'id', 'location', 'mcpClientName', 'missing', 'needsAttention',
-    'person', 'problems', 'ready', 'sentAt', 'sentBy', 'sentOnboardingId', 'sheetId', 'status', 'title', 'ttl', 'updatedAt', 'updatedBy',
+    'person', 'problems', 'ready', 'replyToEmailId', 'sentAt', 'sentBy', 'sentOnboardingId', 'sheetId', 'status', 'thread', 'title', 'ttl', 'updatedAt', 'updatedBy',
   ]);
   assert.equal(draft.createdVia, 'dashboard');
   assert.deepEqual(draft.cc, ['hr@x.com']);

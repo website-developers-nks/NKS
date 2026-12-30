@@ -28,6 +28,7 @@ import { adminActor, recordAudit } from '../audit-log.service';
 import { recordNotification } from '../notification.service';
 import { notifyOnboardingRegistered } from '../slack-notify.service';
 import { buildReminderEmail, onboardingUrlFor, sendReminderFor } from '../onboarding-reminder.service';
+import { InviteThread, THREAD_MAILBOX, ThreadEmail, listThreadEmails, resolveInviteThread } from '../onboarding-thread.service';
 import { AdminActor, ServiceError, assertPermission } from './actor';
 import { OnboardingStatus, onboardingStatus } from './onboarding-status';
 import { afterCursorFilter, decodeCursor, encodeCursor } from './pagination';
@@ -361,6 +362,7 @@ export interface InviteInput {
   sheetId?: string;
   driveId?: string;
   extraFields?: unknown;
+  replyToEmailId?: string | null;
 }
 
 export interface PreparedInvite {
@@ -383,6 +385,7 @@ export interface PreparedInvite {
     driveId?: string;
     extraFields?: ExtraFieldDef[];
     attachmentIds?: string[];
+    thread?: InviteThread;
   };
   subject: string;
   rendered: RenderedEmail;
@@ -401,7 +404,13 @@ function addressStrings(value: EmailAddress | EmailAddress[] | undefined): strin
   return (Array.isArray(value) ? value : [value]).map((entry) => entry.address).filter(Boolean);
 }
 
-function inviteSubjectFor(user: { firstName: string; lastName: string }, company: Company, title?: string | null): string {
+function inviteSubjectFor(
+  user: { firstName: string; lastName: string },
+  company: Company,
+  title?: string | null,
+  thread?: InviteThread,
+): string {
+  if (thread) return thread.subject;
   const invitee = `${user.firstName} ${user.lastName}`.trim();
   const customTitle = title?.trim();
   return customTitle
@@ -424,11 +433,12 @@ function buildInviteEmail(
       extraContent: invite.extraContentHtml || undefined,
     },
     {
-      from: getSenderByCompany(invite.company),
+      from: getSenderByCompany(invite.thread ? THREAD_MAILBOX : invite.company),
       cc: buildCc([invite.cc ?? undefined, defaultOnboardingCc()], user.email),
       bcc: normalizeAddr(invite.bcc),
       subject,
       attachments,
+      ...(invite.thread ? { inReplyTo: invite.thread.inReplyTo, references: invite.thread.references } : {}),
     },
   );
 }
@@ -500,6 +510,10 @@ async function prepareInvite(actor: AdminActor, input: InviteInput, attachmentId
     if (!(await DriveConfig.exists({ _id: driveId }))) throw new ServiceError(404, 'That Drive sync is no longer set up.');
   }
 
+  const thread = input.replyToEmailId
+    ? await resolveInviteThread(user._id as Types.ObjectId, String(input.replyToEmailId), location)
+    : undefined;
+
   let extraContentHtml: string | undefined;
   let extraContentMarkdown = input.extraContentMarkdown;
   if (input.extraContent) {
@@ -526,9 +540,10 @@ async function prepareInvite(actor: AdminActor, input: InviteInput, attachmentId
     driveId: driveId || undefined,
     extraFields: normalizedExtraFields.length ? normalizedExtraFields : undefined,
     attachmentIds: Array.isArray(attachmentIds) && attachmentIds.length ? attachmentIds.map(String) : undefined,
+    thread,
   };
 
-  const subject = inviteSubjectFor(user, invite.company, invite.title);
+  const subject = inviteSubjectFor(user, invite.company, invite.title, invite.thread);
   const email = buildInviteEmail(user, invite, subject, ONBOARDING_LINK_PLACEHOLDER);
 
   const prepared: PreparedInvite = {
@@ -548,6 +563,13 @@ async function prepareInvite(actor: AdminActor, input: InviteInput, attachmentId
   };
 
   return JSON.parse(JSON.stringify(prepared)) as PreparedInvite;
+}
+
+export async function listInviteThreads(actor: AdminActor, userId: string): Promise<{ threads: ThreadEmail[] }> {
+  assertPermission(actor, Permission.ManageOnboardings);
+  if (!Types.ObjectId.isValid(userId)) throw new ServiceError(400, 'Invalid user id.');
+  if (!(await User.exists({ _id: userId }))) throw new ServiceError(404, 'User not found.');
+  return { threads: await listThreadEmails(userId) };
 }
 
 export function prepareOnboardingInviteWithAttachments(
@@ -603,6 +625,12 @@ export async function createInvitedOnboarding(
     throw new ServiceError(404, 'That Drive sync is no longer set up.');
   }
 
+  const thread = invite.thread
+    ? await resolveInviteThread(user._id as Types.ObjectId, invite.thread.emailId, invite.location)
+    : undefined;
+  const sending: PreparedInvite['invite'] = { ...invite, thread };
+  const mailbox = thread ? THREAD_MAILBOX : invite.company;
+
   const attachmentIds = invite.attachmentIds ?? undefined;
   let attachments;
   if (attachmentIds?.length) {
@@ -637,17 +665,18 @@ export async function createInvitedOnboarding(
     extraFields: invite.extraFields?.length ? invite.extraFields : undefined,
     title: invite.title || undefined,
     attachmentIds: attachmentIds?.length ? attachmentIds : undefined,
+    ...(thread ? { threadEmail: thread.emailId, inviteMailbox: mailbox } : {}),
   });
   hooks.onCreated?.(String(auth._id));
 
   const invitee = `${user.firstName} ${user.lastName}`.trim();
-  const inviteSubject = inviteSubjectFor(user, auth.company, invite.title);
+  const inviteSubject = inviteSubjectFor(user, auth.company, invite.title, thread);
   const onboardingUrl = onboardingUrlFor(auth.company, onboardingKey);
 
   let sent;
   try {
-    sent = await getEmailEngineByCompany(auth.company).send(
-      buildInviteEmail(user, invite, inviteSubject, onboardingUrl, attachments),
+    sent = await getEmailEngineByCompany(mailbox).send(
+      buildInviteEmail(user, sending, inviteSubject, onboardingUrl, attachments),
       {
         onboardingAuth: auth._id as Types.ObjectId,
         user: user._id as Types.ObjectId,
@@ -687,7 +716,7 @@ export async function createInvitedOnboarding(
   if (sent?.messageId) {
     await OnboardingAuth.updateOne(
       { _id: auth._id },
-      { inviteMessageId: sent.messageId, inviteSubject },
+      { inviteMessageId: sent.messageId, inviteSubject, ...(thread ? { inviteReferences: thread.references } : {}) },
     ).catch((err) => console.error('[admin/register-onboarding] could not store invite message id', err));
   }
 

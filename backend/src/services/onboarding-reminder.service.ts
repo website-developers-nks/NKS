@@ -6,6 +6,7 @@ import { OnboardingReminderEmail } from '../email/emails/onboarding-reminder.ema
 import { getCompanyName } from '../email/base.email';
 import { buildCc, defaultOnboardingCc } from '../lib/email-recipients';
 import { notifyReminderSent } from './slack-notify.service';
+import { followUpThread, inviteMailbox } from './onboarding-thread.service';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -80,9 +81,9 @@ export function buildReminderEmail(auth: IOnboardingAuth, onboardingUrl: string)
     throw new Error('The user for this onboarding no longer exists.');
   }
 
-  const inviteMessageId = auth.inviteMessageId;
-  const subject = inviteMessageId && auth.inviteSubject
-    ? (/^re:/i.test(auth.inviteSubject) ? auth.inviteSubject : `Re: ${auth.inviteSubject}`)
+  const thread = followUpThread(auth);
+  const subject = thread.inReplyTo && thread.subject
+    ? thread.subject
     : `${user.firstName}, your onboarding is still pending - ${getCompanyName(auth.company)}`;
 
   return new OnboardingReminderEmail(
@@ -94,12 +95,12 @@ export function buildReminderEmail(auth: IOnboardingAuth, onboardingUrl: string)
       started: !!auth.lastActivityAt,
     },
     {
-      from: getSenderByCompany(auth.company),
+      from: getSenderByCompany(inviteMailbox(auth)),
       subject,
       cc: buildCc([auth.cc, defaultOnboardingCc()], user.email),
       bcc: toAddresses(auth.bcc),
-      inReplyTo: inviteMessageId,
-      references: inviteMessageId ? [inviteMessageId] : undefined,
+      inReplyTo: thread.inReplyTo,
+      references: thread.references,
     },
   );
 }
@@ -108,7 +109,7 @@ export async function sendReminderFor(auth: IOnboardingAuth, now: Date = new Dat
   const email = buildReminderEmail(auth, onboardingUrlFor(auth.company, auth.onboardingKey));
   const user = auth.user as IUser;
 
-  await getEmailEngineByCompany(auth.company).send(
+  await getEmailEngineByCompany(inviteMailbox(auth)).send(
     email,
     { onboardingAuth: auth._id as Types.ObjectId, user: user._id as Types.ObjectId },
   );

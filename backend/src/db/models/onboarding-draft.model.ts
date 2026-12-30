@@ -22,6 +22,7 @@ export interface IOnboardingDraft extends Document {
   extraFields?: ExtraFieldDef[];
   sheetId?: Types.ObjectId;
   driveId?: Types.ObjectId;
+  replyToEmailId?: Types.ObjectId;
   createdBy: Types.ObjectId;
   updatedBy?: Types.ObjectId;
   createdVia: OnboardingDraftVia;
@@ -53,6 +54,7 @@ const OnboardingDraftSchema = new Schema<IOnboardingDraft>(
     extraFields: { type: Schema.Types.Mixed },
     sheetId: { type: Schema.Types.ObjectId, ref: 'SheetConfig' },
     driveId: { type: Schema.Types.ObjectId, ref: 'DriveConfig' },
+    replyToEmailId: { type: Schema.Types.ObjectId, ref: 'ScheduledEmail' },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     updatedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     createdVia: { type: String, enum: ['dashboard', 'ai'], required: true },

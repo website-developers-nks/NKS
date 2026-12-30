@@ -17,6 +17,7 @@ import { OnboardingData, Accommodation, InsuranceCoverage } from '../db/models/o
 import { requireOnboardingAuth } from '../middleware/onboarding-auth.middleware';
 import { EmailAddress, getEmailEngineByCompany, getSenderByCompany } from '../email';
 import { OnboardingSubmittedEmail } from '../email/emails/onboarding-submitted.email';
+import { followUpThread, inviteMailbox } from '../services/onboarding-thread.service';
 import { IUser } from '../db/models/user.model';
 import { Limits } from '../lib/limits';
 import { queueOnboardingSync } from '../services/onboarding-sync.service';
@@ -388,13 +389,11 @@ router.get('/submit-data', requireOnboardingAuth, async (req: Request, res: Resp
     await notifyOnboardingCompleted(authId);
 
     const u = req.onboarding!.user as IUser;
-    const sender = getSenderByCompany(auth.auth.company);
+    const mailbox = inviteMailbox(auth.auth);
+    const sender = getSenderByCompany(mailbox);
 
-    const inviteMessageId = auth.auth.inviteMessageId;
-    const inviteSubject = inviteMessageId && auth.auth.inviteSubject
-      ? (/^re:/i.test(auth.auth.inviteSubject) ? auth.auth.inviteSubject : `Re: ${auth.auth.inviteSubject}`)
-      : undefined;
-    await getEmailEngineByCompany(auth.auth.company).send(
+    const thread = followUpThread(auth.auth);
+    await getEmailEngineByCompany(mailbox).send(
       new OnboardingSubmittedEmail(
         { name: `${u.firstName} ${u.lastName}`, address: u.email },
         { firstName: u.firstName },
@@ -402,9 +401,9 @@ router.get('/submit-data', requireOnboardingAuth, async (req: Request, res: Resp
           from: sender,
           cc: buildCc([auth.auth.cc, defaultOnboardingCc()], u.email),
           bcc:auth.auth.bcc?.map(x=>({'name':x,'address':x})),
-          ...(inviteSubject ? { subject: inviteSubject } : {}),
-          inReplyTo: inviteMessageId,
-          references: inviteMessageId ? [inviteMessageId] : undefined,
+          ...(thread.subject ? { subject: thread.subject } : {}),
+          inReplyTo: thread.inReplyTo,
+          references: thread.references,
         },
       ),
       { onboardingAuth: auth.auth._id as Types.ObjectId, user: u._id as Types.ObjectId },

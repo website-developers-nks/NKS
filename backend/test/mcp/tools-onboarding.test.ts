@@ -27,6 +27,7 @@ import { McpToken } from '../../src/db/models/mcp-token.model';
 import { McpUsage } from '../../src/db/models/mcp-usage.model';
 import { McpConfirmation } from '../../src/db/models/mcp-confirmation.model';
 import { OnboardingDraft } from '../../src/db/models/onboarding-draft.model';
+import { ScheduledEmail, ScheduledEmailStatus } from '../../src/db/models/scheduled-email.model';
 import { SheetConfig } from '../../src/db/models/sheet-config.model';
 import { DriveConfig } from '../../src/db/models/drive-config.model';
 import { RateLimitHit } from '../../src/db/models/rate-limit-hit.model';
@@ -45,6 +46,7 @@ const NEW_TOOLS = [
   'get_onboarding_progress',
   'list_onboarding_drafts',
   'list_onboarding_integrations',
+  'list_onboarding_threads',
   'create_onboarding_draft',
   'update_onboarding_draft',
   'delete_onboarding_draft',
@@ -225,10 +227,10 @@ test('the onboarding, notification and audit tools are listed with the right ann
     assert.match(String(tools.get(name)?.description), /You cannot send onboarding invites/);
   }
   const createDescription = String(tools.get('create_onboarding_draft')?.description);
-  assert.match(createDescription, /call list_onboarding_integrations, then ask the user only what they have not already said, in at most two rounds of multiple-choice questions/);
+  assert.match(createDescription, /call list_onboarding_integrations and list_onboarding_threads for the person, then ask the user only what they have not already said, in at most two rounds of multiple-choice questions/);
   assert.match(createDescription, /AskUserQuestion in Claude Code/);
   assert.match(createDescription, /Round 1: company .*office .*department .*employment type/);
-  assert.match(createDescription, /Round 2: link expiry .*Google Sheet .*Google Drive sync .*"Add anything else\?" with Documents, Extra message, Custom subject and CC\/BCC/);
+  assert.match(createDescription, /Round 2: link expiry .*Google Sheet .*Google Drive sync .*send in thread .*pass null when the office is Dubai.*"Add anything else\?" with Documents, Extra message, Custom subject .*and CC\/BCC/);
   assert.match(createDescription, /never ask about the same item twice, and do not ask the user to confirm before creating the draft/);
   assert.match(createDescription, /as soon as the user says the upload is done/);
   assert.match(createDescription, /CSV/);
@@ -339,6 +341,7 @@ const COMPLETE = {
   expirationDate: '2099-01-15',
   sheetId: null,
   driveId: null,
+  replyToEmailId: null,
   userAnsweredOptionalItems: true,
 };
 
@@ -383,6 +386,7 @@ test('create_onboarding_draft saves a complete draft by email, sends nothing and
     'Not recorded in a Google Sheet',
     'Documents not filed to Google Drive',
     'No attachments (use create_upload_link to add files)',
+    'Sent as a new email, not in an earlier email thread',
     'Default subject ("<name> | Complete your onboarding - <company>")',
     'No extra CC',
     'No BCC',
@@ -707,4 +711,38 @@ test('search_audit_logs filters by viaAi, target and IST days and pages with a c
   const calls = await ok(client, 'search_audit_logs', { viaAi: true, action: AuditAction.AiToolCalled });
   assert.ok(calls.entries.length >= 1);
   assert.ok(calls.entries.some((e: Structured) => e.aiTool === 'list_onboardings'));
+});
+
+test('the AI lists the person\'s earlier emails and creates a draft that replies in one of them', async () => {
+  const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
+  const joiner = await User.create({ email: 'zed@x.com', firstName: 'Zed', lastName: 'Ray' });
+  const empty = await ok(client, 'list_onboarding_threads', { email: 'zed@x.com' });
+  assert.deepEqual(empty.threads, []);
+
+  const parent = await ScheduledEmail.create({
+    recipients: [joiner._id, bob._id],
+    title: 'Intern batch 2027',
+    subject: 'Intern batch 2027',
+    contentHtml: '<p>hi</p>',
+    scheduledAt: new Date(),
+    sentAt: new Date(),
+    status: ScheduledEmailStatus.Sent,
+    messageId: '<batch-2027@nks.test>',
+  });
+  const listed = await ok(client, 'list_onboarding_threads', { userId: String(joiner._id) });
+  assert.equal(listed.threads.length, 1);
+  assert.equal(listed.threads[0].emailId, String(parent._id));
+  assert.equal(listed.threads[0].subject, 'Intern batch 2027');
+  assert.ok(!JSON.stringify(listed).includes('batch-2027@'));
+
+  const out = await ok(client, 'create_onboarding_draft', { ...COMPLETE, userId: String(joiner._id), replyToEmailId: String(parent._id) });
+  assert.equal(out.draft.thread.emailId, String(parent._id));
+  assert.equal(out.draft.thread.subject, 'Intern batch 2027');
+  assert.ok(!out.notIncluded.includes('Sent as a new email, not in an earlier email thread'));
+  assert.ok(!out.notIncluded.some((line: string) => line.startsWith('Default subject')));
+
+  const dubai = await call(client, 'create_onboarding_draft', { ...COMPLETE, userId: String(joiner._id), location: OfficeLocation.Dubai, replyToEmailId: String(parent._id) });
+  assert.equal(dubai.isError, true);
+  assert.match(text(dubai), /not available for the Dubai office/);
+  await OnboardingDraft.deleteOne({ _id: out.draft.id });
 });

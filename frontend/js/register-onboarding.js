@@ -221,7 +221,10 @@
             return;
           }
           populateUserOptions(result.data);
-          if (selectUserId) userIdSelect.value = selectUserId;
+          if (selectUserId) {
+            userIdSelect.value = selectUserId;
+            if (!openDraft && userIdSelect.value) loadThreads(userIdSelect.value);
+          }
           syncInviteSubjectPlaceholder();
         })
         .catch(function (err) {
@@ -250,7 +253,126 @@
       return (inviteeName() || 'Full Name') + ' | Complete your onboarding - ' + companyName;
     }
 
+    var threadGroup = document.getElementById('ro-thread-group');
+    var threadSelect = document.getElementById('ro-thread');
+    var threadHint = document.getElementById('ro-thread-hint');
+    var THREAD_HINT_DEFAULT = threadHint ? threadHint.textContent : '';
+    var threadEmails = [];
+    var threadsUserId = '';
+    var threadsRequest = 0;
+
+    function threadAllowed() {
+      return document.getElementById('ro-location').value !== 'dubai';
+    }
+
+    function chosenThread() {
+      if (!threadSelect || !threadSelect.value || !threadAllowed()) return null;
+      var found = threadEmails.filter(function (t) { return t.id === threadSelect.value; })[0];
+      return found || { id: threadSelect.value, subject: '', missing: true };
+    }
+
+    function replySubject(subject) {
+      return /^re:/i.test(subject) ? subject : 'Re: ' + subject;
+    }
+
+    function threadDate(value) {
+      if (!value) return '';
+      var date = new Date(value);
+      return isNaN(date.getTime()) ? '' : date.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
+    }
+
+    function renderThreadOptions(selectedId) {
+      if (!threadSelect) return;
+      threadSelect.textContent = '';
+      var fresh = document.createElement('option');
+      fresh.value = '';
+      fresh.textContent = 'New email';
+      threadSelect.appendChild(fresh);
+      threadEmails.forEach(function (thread) {
+        var opt = document.createElement('option');
+        opt.value = thread.id;
+        var when = threadDate(thread.sentAt);
+        opt.textContent = thread.subject + (when ? ' · ' + when : '');
+        threadSelect.appendChild(opt);
+      });
+      if (selectedId && !threadEmails.some(function (t) { return t.id === selectedId; })) {
+        var gone = document.createElement('option');
+        gone.value = selectedId;
+        gone.textContent = 'Earlier email (no longer available)';
+        threadSelect.appendChild(gone);
+      }
+      threadSelect.value = selectedId || '';
+    }
+
+    function syncThreadField() {
+      if (!threadGroup || !threadSelect) return;
+      var allowed = threadAllowed();
+      var hasChoice = threadEmails.length > 0 || !!threadSelect.value;
+      threadGroup.hidden = !threadsUserId || !allowed || !hasChoice;
+      if (!allowed && threadSelect.value) threadSelect.value = '';
+      var thread = chosenThread();
+      if (threadHint) {
+        threadHint.textContent = thread && thread.missing
+          ? 'This earlier email is no longer available. Pick another one or New email.'
+          : THREAD_HINT_DEFAULT;
+      }
+      if (titleInput) titleInput.disabled = !!thread;
+      syncInviteSubjectPlaceholder();
+    }
+
+    function clearThreads() {
+      threadsRequest += 1;
+      threadEmails = [];
+      threadsUserId = '';
+      if (threadSelect) delete threadSelect.dataset.loadedFor;
+      renderThreadOptions('');
+      syncThreadField();
+    }
+
+    function loadThreads(userId, selectedId) {
+      threadsRequest += 1;
+      var request = threadsRequest;
+      threadEmails = [];
+      threadsUserId = userId || '';
+      if (threadSelect) delete threadSelect.dataset.loadedFor;
+      renderThreadOptions(selectedId || '');
+      syncThreadField();
+      if (!userId) return Promise.resolve();
+      return jsonRequest('GET', API_BASE + '/onboarding-threads/' + encodeURIComponent(userId))
+        .then(function (result) {
+          if (request !== threadsRequest) return;
+          if (result.status === 401) { handleApiFailure(result); return; }
+          threadEmails = result.status === 200 && result.data && Array.isArray(result.data.threads) ? result.data.threads : [];
+          renderThreadOptions(selectedId || '');
+          if (threadSelect) threadSelect.dataset.loadedFor = userId;
+          syncThreadField();
+        })
+        .catch(function (err) {
+          console.error('[register-onboarding] thread list failed:', err);
+        });
+    }
+
+    function threadPayloadValue() {
+      if (!threadAllowed()) return null;
+      if (openDraft && threadSelect && threadSelect.dataset.loadedFor !== threadsUserId) return openDraft.replyToEmailId || null;
+      return threadSelect && threadSelect.value ? threadSelect.value : null;
+    }
+
+    if (threadSelect) threadSelect.addEventListener('change', syncThreadField);
+    document.getElementById('ro-location').addEventListener('change', syncThreadField);
+    userIdSelect.addEventListener('change', function () { loadThreads(userIdSelect.value); });
+
     function syncInviteSubjectPlaceholder() {
+      var thread = chosenThread();
+      if (thread) {
+        if (titleInput) titleInput.placeholder = thread.subject ? replySubject(thread.subject) : '';
+        if (titleHint) {
+          titleHint.textContent = thread.subject
+            ? 'Subject will be: ' + replySubject(thread.subject) + '. The title is not used when sending in a thread.'
+            : 'The title is not used when sending in a thread.';
+        }
+        return;
+      }
       if (titleInput) titleInput.placeholder = defaultInviteSubject();
       if (!titleHint) return;
 
@@ -901,6 +1023,8 @@
         var payload = { userId: userId, location: location, department: department, employmentType: employmentType, company: company, ttl: ttl, expirationDate: expirationDate };
         if (sheetId) payload.sheetId = sheetId;
         if (driveId) payload.driveId = driveId;
+        var replyToEmailId = threadPayloadValue();
+        if (replyToEmailId) payload.replyToEmailId = replyToEmailId;
         if (extraFieldsDraft.length) payload.extraFields = extraFieldsDraft;
 
         var title = titleInput ? titleInput.value.trim() : '';
@@ -932,6 +1056,7 @@
               registerOnboardingForm.reset();
               resetAttachments();
               resetExtraFieldsDraft();
+              clearThreads();
               registerOnboardingStatus.textContent = '';
               registerOnboardingStatus.appendChild(document.createTextNode('Onboarding link ready:'));
               registerOnboardingStatus.appendChild(document.createElement('br'));
@@ -1041,7 +1166,8 @@
         attachmentIds: roAttachments.filter(function (a) { return a.id; }).map(function (a) { return a.id; }),
         extraFields: extraFieldsDraft.length ? extraFieldsDraft : null,
         sheetId: keptConfig(sheetSelect, openDraft && openDraft.sheetId),
-        driveId: keptConfig(driveSelect, openDraft && openDraft.driveId)
+        driveId: keptConfig(driveSelect, openDraft && openDraft.driveId),
+        replyToEmailId: threadPayloadValue()
       };
     }
 
@@ -1070,6 +1196,7 @@
       registerOnboardingForm.reset();
       resetAttachments();
       resetExtraFieldsDraft();
+      clearThreads();
       if (templateSelect) templateSelect.value = '';
     }
 
@@ -1138,6 +1265,7 @@
           userIdSelect.appendChild(opt);
         }
         userIdSelect.value = userId;
+        loadThreads(userId, draft.replyToEmailId || '');
         syncInviteSubjectPlaceholder();
       });
 

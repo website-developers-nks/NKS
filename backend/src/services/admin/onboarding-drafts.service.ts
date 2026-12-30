@@ -16,6 +16,8 @@ import { AdminActor, ServiceError, assertPermission } from './actor';
 import { aiAttachmentFiles, uniqueIds } from './ai-attachments.service';
 import { InviteNotSentError, executeOnboardingInvite, prepareOnboardingInviteWithAttachments } from './onboarding.service';
 import { afterCursorFilter, decodeCursor, encodeCursor } from './pagination';
+import { ScheduledEmail, ScheduledEmailStatus } from '../../db/models/scheduled-email.model';
+import { THREAD_NOT_ALLOWED, THREAD_NOT_FOUND, findThreadEmail, threadAllowedFor } from '../onboarding-thread.service';
 
 export const MAX_DRAFT_ADDRESSES = 20;
 const DEFAULT_LIST_LIMIT = 50;
@@ -52,6 +54,7 @@ export interface DraftInput {
   extraFields?: unknown;
   sheetId?: string | null;
   driveId?: string | null;
+  replyToEmailId?: string | null;
 }
 
 export type DraftUpdateMode = 'replace' | 'merge';
@@ -67,6 +70,12 @@ export interface DraftAttachment {
   originalName: string;
   mimeType: string;
   sizeBytes: number;
+}
+
+export interface DraftThread {
+  id: string;
+  subject: string;
+  sentAt: Date | null;
 }
 
 export interface DraftView {
@@ -88,6 +97,8 @@ export interface DraftView {
   extraFields: ExtraFieldDef[];
   sheetId: string | null;
   driveId: string | null;
+  replyToEmailId: string | null;
+  thread: DraftThread | null;
   createdVia: 'dashboard' | 'ai';
   mcpClientName: string | null;
   createdBy: DraftPerson | null;
@@ -189,6 +200,15 @@ async function configOrUndefined(value: unknown, kind: 'sheet' | 'drive'): Promi
   return new Types.ObjectId(id);
 }
 
+async function threadOrUndefined(value: unknown, owner: Types.ObjectId | undefined, location: string | undefined): Promise<Types.ObjectId | undefined> {
+  if (blank(value)) return undefined;
+  const id = String(value);
+  if (!Types.ObjectId.isValid(id)) throw new ServiceError(400, 'Invalid email thread.', 'invalid_input');
+  if (!threadAllowedFor(location)) throw new ServiceError(400, THREAD_NOT_ALLOWED, 'thread_not_allowed');
+  if (!owner || !(await findThreadEmail(owner, id))) throw new ServiceError(404, THREAD_NOT_FOUND, 'thread_not_found');
+  return new Types.ObjectId(id);
+}
+
 async function personFor(userId: unknown): Promise<Types.ObjectId> {
   if (blank(userId) || !Types.ObjectId.isValid(String(userId))) throw new ServiceError(400, 'Choose the person this onboarding is for.', 'invalid_input');
   const user = await User.findById(String(userId), { isAdmin: 1 }).lean();
@@ -262,6 +282,7 @@ type DraftFields = Partial<
     | 'extraFields'
     | 'sheetId'
     | 'driveId'
+    | 'replyToEmailId'
   >
 >;
 
@@ -291,6 +312,11 @@ async function fieldsFrom(actor: AdminActor, input: DraftInput, mode: DraftUpdat
   if (want('extraFields')) apply('extraFields', extraFieldsOf(input.extraFields));
   if (want('sheetId')) apply('sheetId', await configOrUndefined(input.sheetId, 'sheet'));
   if (want('driveId')) apply('driveId', await configOrUndefined(input.driveId, 'drive'));
+  if (want('replyToEmailId')) {
+    const owner = (set.user as Types.ObjectId | undefined) ?? current?.user;
+    const location = 'location' in set ? set.location : unset.includes('location') ? undefined : current?.location;
+    apply('replyToEmailId', await threadOrUndefined(input.replyToEmailId, owner, location as string | undefined));
+  }
   return { set: set as DraftFields, unset };
 }
 
@@ -312,6 +338,7 @@ type ReadinessFields = Pick<
   | 'extraFields'
   | 'sheetId'
   | 'driveId'
+  | 'replyToEmailId'
 >;
 
 export interface ReadinessLookups {
@@ -319,6 +346,7 @@ export interface ReadinessLookups {
   foundAttachments: number;
   sheetExists: boolean;
   driveExists: boolean;
+  threadUsable?: boolean;
 }
 
 export interface DraftReadiness {
@@ -329,6 +357,9 @@ export interface DraftReadiness {
 function enumProblem(value: unknown, allowed: readonly string[], label: string): string | undefined {
   return value && !allowed.includes(String(value)) ? `${label} has an unknown value: ${String(value)}` : undefined;
 }
+
+export const DRAFT_THREAD_DUBAI = 'Dubai onboardings are always sent as a new email; change Send in thread to New email';
+export const DRAFT_THREAD_GONE = 'The email thread chosen for this draft was not sent to this person or can no longer be replied to; choose another thread or New email';
 
 export function draftReadiness(draft: ReadinessFields, lookups: ReadinessLookups, now = Date.now()): DraftReadiness {
   const missing: string[] = [];
@@ -375,6 +406,10 @@ export function draftReadiness(draft: ReadinessFields, lookups: ReadinessLookups
   }
   if (draft.sheetId && !lookups.sheetExists) problem('The Google Sheet chosen for this draft is no longer set up');
   if (draft.driveId && !lookups.driveExists) problem('The Drive sync chosen for this draft is no longer set up');
+  if (draft.replyToEmailId) {
+    if (!threadAllowedFor(draft.location)) problem(DRAFT_THREAD_DUBAI);
+    else if (!lookups.threadUsable) problem(DRAFT_THREAD_GONE);
+  }
   return { missing, problems };
 }
 
@@ -429,13 +464,29 @@ function personLookup(user: unknown): ReadinessLookups['person'] {
 async function viewsOf(docs: IOnboardingDraft[]): Promise<DraftView[]> {
   const ids = [...new Set(docs.flatMap((doc) => (doc.attachments ?? []).map(String)))];
   const waiting = docs.filter((doc) => doc.status === 'draft');
-  const [files, sheets, drives] = await Promise.all([
+  const threadIds = [...new Set(docs.filter((doc) => doc.replyToEmailId).map((doc) => String(doc.replyToEmailId)))];
+  const [files, sheets, drives, threadEmails] = await Promise.all([
     ids.length ? AdminAttachment.find({ _id: { $in: ids } }, { originalName: 1, mimeType: 1, sizeBytes: 1 }).lean() : Promise.resolve([]),
     existingIds(SheetConfig, [...new Set(waiting.filter((doc) => doc.sheetId).map((doc) => String(doc.sheetId)))]),
     existingIds(DriveConfig, [...new Set(waiting.filter((doc) => doc.driveId).map((doc) => String(doc.driveId)))]),
+    threadIds.length
+      ? ScheduledEmail.find({ _id: { $in: threadIds } }, { user: 1, recipients: 1, status: 1, messageId: 1, subject: 1, title: 1, sentAt: 1 }).lean()
+      : Promise.resolve([]),
   ]);
+  const threadById = new Map(threadEmails.map((email) => [String(email._id), email]));
+  const threadOf = (doc: IOnboardingDraft): { view: DraftThread | null; usable: boolean } => {
+    const email = doc.replyToEmailId ? threadById.get(String(doc.replyToEmailId)) : undefined;
+    if (!email) return { view: null, usable: false };
+    const person = String((doc.user as unknown as { _id?: unknown })?._id ?? doc.user);
+    const sentTo = String(email.user) === person || (email.recipients ?? []).some((recipient) => String(recipient) === person);
+    return {
+      view: { id: String(email._id), subject: email.subject || email.title, sentAt: email.sentAt ?? null },
+      usable: sentTo && email.status === ScheduledEmailStatus.Sent && !!email.messageId,
+    };
+  };
   const fileById = new Map(files.map((file) => [String(file._id), file]));
   return docs.map((doc) => {
+    const thread = threadOf(doc);
     const readiness: DraftReadiness =
       doc.status === 'draft'
         ? draftReadiness(doc, {
@@ -443,6 +494,7 @@ async function viewsOf(docs: IOnboardingDraft[]): Promise<DraftView[]> {
             foundAttachments: (doc.attachments ?? []).filter((attachmentId) => fileById.has(String(attachmentId))).length,
             sheetExists: !doc.sheetId || sheets.has(String(doc.sheetId)),
             driveExists: !doc.driveId || drives.has(String(doc.driveId)),
+            threadUsable: thread.usable,
           })
         : { missing: [], problems: [] };
     const interrupted = sendInterrupted(doc);
@@ -468,6 +520,8 @@ async function viewsOf(docs: IOnboardingDraft[]): Promise<DraftView[]> {
     extraFields: (doc.extraFields ?? []) as ExtraFieldDef[],
     sheetId: doc.sheetId ? String(doc.sheetId) : null,
     driveId: doc.driveId ? String(doc.driveId) : null,
+    replyToEmailId: doc.replyToEmailId ? String(doc.replyToEmailId) : null,
+    thread: thread.view,
     createdVia: doc.createdVia,
     mcpClientName: doc.mcpClientName ?? null,
     createdBy: personOf(doc.createdBy),
@@ -651,6 +705,7 @@ export async function sendDraft(actor: AdminActor, id: string): Promise<{ id: st
       sheetId: draft.sheetId ? String(draft.sheetId) : undefined,
       driveId: draft.driveId ? String(draft.driveId) : undefined,
       extraFields: draft.extraFields?.length ? draft.extraFields : undefined,
+      replyToEmailId: draft.replyToEmailId ? String(draft.replyToEmailId) : undefined,
     },
     (draft.attachments ?? []).map(String),
   );

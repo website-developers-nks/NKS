@@ -432,6 +432,7 @@ test('drafts take upload-link files and the dashboard send includes them', async
     attachmentIds: [file.attachmentId],
     sheetId: null,
     driveId: null,
+    replyToEmailId: null,
     userAnsweredOptionalItems: true,
   });
   assert.deepEqual(created.draft.attachments, [{ attachmentId: file.attachmentId, name: 'policy.pdf', size: 14 }]);

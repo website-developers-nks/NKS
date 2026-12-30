@@ -405,11 +405,13 @@ test('no read or preview tool returns answers, document names, keys, OTPs or pas
     extraContent: 'Bring your laptop',
     sheetId: null,
     driveId: null,
+    replyToEmailId: null,
     userAnsweredOptionalItems: true,
   });
   assert.equal(draft.draft.status, 'draft');
   await call(client, 'list_onboarding_drafts', {});
   await call(client, 'list_onboarding_integrations', {});
+  await call(client, 'list_onboarding_threads', { userId: String(tia._id) });
   const link = await call(client, 'create_upload_link', { purpose: 'Privacy check' });
   issued.push(link.url.split('#')[1]);
   await call(client, 'list_upload_link_files', { uploadLinkId: link.uploadLinkId });

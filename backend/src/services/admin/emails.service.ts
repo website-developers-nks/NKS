@@ -39,6 +39,7 @@ import { parseSendAt, SEND_AT_PAST_TOLERANCE_MS } from '../../lib/send-at';
 import { AdminActor, ServiceError, assertPermission } from './actor';
 import { groupFieldValues } from './groups.service';
 import { findTemplate } from './templates.service';
+import { followUpThread } from '../onboarding-thread.service';
 import { afterCursorFilter, decodeCursor, encodeCursor } from './pagination';
 
 export const MAX_BULK_EMAIL_RECIPIENTS = 300;
@@ -298,7 +299,7 @@ export async function prepareUserEmail(actor: AdminActor, input: UserEmailInput)
     bcc: toArray(bcc),
     onboardingId: thread ? String(thread.auth._id) : undefined,
     inReplyTo: thread?.auth.inviteMessageId ?? emailThread?.inReplyTo,
-    references: thread?.auth.inviteMessageId ? [thread.auth.inviteMessageId] : emailThread?.references,
+    references: thread?.auth.inviteMessageId ? followUpThread(thread.auth).references : emailThread?.references,
     replyToEmailId: replyTo ? String(replyTo) : undefined,
     attachmentIds: attachments.map(String),
     scheduledAt: when?.toISOString(),

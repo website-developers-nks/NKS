@@ -31,6 +31,7 @@ export const onboardingToolDeps = {
   deleteDraft: draftsService.deleteDraft,
   listDrafts: draftsService.listDrafts,
   integrationTargets: draftsService.integrationTargets,
+  listInviteThreads: onboardingService.listInviteThreads,
 };
 
 const LIST_PERMISSIONS = [Permission.ViewOnboardingList, Permission.ViewOnboardingResults, Permission.ManageOnboardings];
@@ -241,6 +242,10 @@ const driveIdInput = objectId('Google Drive sync')
   .nullable()
   .describe('Google Drive sync that files this person\'s documents when they finish, from list_onboarding_integrations. null means do not file documents. Ask the user; never pick one for them.');
 
+const replyToEmailIdInput = objectId('email thread')
+  .nullable()
+  .describe('Send the invite as a reply in this earlier email to the person (emailId from list_onboarding_threads), so it lands in the same conversation and the subject becomes "Re: <that subject>". null means a new email. Must be null when the office is Dubai: Dubai invites are always new emails.');
+
 const optionalDraftFields = {
   title: z.string().trim().max(200).optional().describe('Custom subject after the person\'s name. Default "Complete your onboarding - <company>". Empty text removes it.'),
   extraContent: z.string().max(20000).optional().describe('Optional extra message in Markdown, shown in the email above the link. Empty text removes it.'),
@@ -257,6 +262,7 @@ const draftFields = {
   expirationDate: expirationDateInput.optional(),
   sheetId: sheetIdInput.optional(),
   driveId: driveIdInput.optional(),
+  replyToEmailId: replyToEmailIdInput.optional(),
   ...optionalDraftFields,
 };
 
@@ -268,6 +274,7 @@ const createDraftFields = {
   expirationDate: expirationDateInput,
   sheetId: sheetIdInput,
   driveId: driveIdInput,
+  replyToEmailId: replyToEmailIdInput,
   ...optionalDraftFields,
   userAnsweredOptionalItems: z
     .literal(true)
@@ -293,6 +300,10 @@ const draftOutput = z.object({
   hasSheetOrDriveSync: z.boolean(),
   sheet: z.object({ id: z.string(), name: z.string() }).nullable().describe('Google Sheet that records the answers, or null.'),
   drive: z.object({ id: z.string(), name: z.string() }).nullable().describe('Google Drive sync that files the documents, or null.'),
+  thread: z
+    .object({ emailId: z.string(), subject: z.string(), sentAt: dateIST.nullable() })
+    .nullable()
+    .describe('The earlier email the invite will be sent in as a reply, or null for a new email.'),
   preparedBy: z.string().describe('"<admin>" or "<admin> via AI (<client>)".'),
   createdVia: z.enum(['dashboard', 'ai']),
   createdAt: dateIST,
@@ -326,6 +337,17 @@ function targetOf(id: string | null, list: { id: string; name: string }[]) {
   return { id, name: found ? found.name : 'No longer set up' };
 }
 
+function threadOut(view: DraftView) {
+  if (!view.replyToEmailId) return null;
+  return view.thread
+    ? { emailId: view.thread.id, subject: view.thread.subject, sentAt: maybeDateIST(view.thread.sentAt) }
+    : { emailId: view.replyToEmailId, subject: 'No longer available', sentAt: null };
+}
+
+function replySubject(subject: string): string {
+  return /^re:/i.test(subject) ? subject : `Re: ${subject}`;
+}
+
 function draftOut(view: DraftView, withContent: boolean, targets: IntegrationTargets) {
   const out: Record<string, unknown> = {
     id: view.id,
@@ -345,6 +367,7 @@ function draftOut(view: DraftView, withContent: boolean, targets: IntegrationTar
     hasSheetOrDriveSync: Boolean(view.sheetId || view.driveId),
     sheet: targetOf(view.sheetId, targets.sheets),
     drive: targetOf(view.driveId, targets.drives),
+    thread: threadOut(view),
     preparedBy: preparedBy(view),
     createdVia: view.createdVia,
     createdAt: toDateIST(view.createdAt),
@@ -367,7 +390,8 @@ function draftNotIncluded(view: DraftView): string[] {
   if (!view.driveId) items.push('Documents not filed to Google Drive');
   if (!view.attachments.length) items.push(NO_ATTACHMENTS_LINE);
   if (!view.extraContentMarkdown?.trim() && !view.extraContent?.trim()) items.push('No extra message');
-  if (!view.title) items.push('Default subject ("<name> | Complete your onboarding - <company>")');
+  if (!view.replyToEmailId) items.push('Sent as a new email, not in an earlier email thread');
+  if (!view.title && !view.replyToEmailId) items.push('Default subject ("<name> | Complete your onboarding - <company>")');
   if (!view.cc.length) items.push('No extra CC');
   if (!view.bcc.length) items.push('No BCC');
   return items;
@@ -383,7 +407,9 @@ function draftLines(view: DraftView, targets: IntegrationTargets): string[] {
   const drive = targetOf(view.driveId, targets.drives);
   if (sheet) lines.push(`Google Sheet: ${sheet.name}`);
   if (drive) lines.push(`Google Drive: ${drive.name}`);
-  if (view.title) lines.push(`Subject: ${view.title}`);
+  if (view.replyToEmailId) {
+    lines.push(view.thread ? `Sent in thread: ${replySubject(view.thread.subject)}` : 'Sent in thread: the chosen email is no longer available');
+  } else if (view.title) lines.push(`Subject: ${view.title}`);
   if (view.cc.length) lines.push(`Cc: ${view.cc.join(', ')}`);
   if (view.bcc.length) lines.push(`Bcc: ${view.bcc.join(', ')}`);
   if (view.attachments.length) {
@@ -422,6 +448,7 @@ interface DraftToolInput {
   attachmentIds?: string[];
   sheetId?: string | null;
   driveId?: string | null;
+  replyToEmailId?: string | null;
 }
 
 function draftInputOf(input: DraftToolInput): DraftInput {
@@ -438,16 +465,17 @@ function draftInputOf(input: DraftToolInput): DraftInput {
   if (input.attachmentIds !== undefined) out.attachmentIds = input.attachmentIds;
   if (input.sheetId !== undefined) out.sheetId = input.sheetId;
   if (input.driveId !== undefined) out.driveId = input.driveId;
+  if (input.replyToEmailId !== undefined) out.replyToEmailId = input.replyToEmailId;
   return out;
 }
 
 const draftId = objectId('draft').describe('The draft\'s id (from create_onboarding_draft or list_onboarding_drafts).');
 
 const DRAFT_QUESTIONS = [
-  'Before calling create_onboarding_draft, call list_onboarding_integrations, then ask the user only what they have not already said, in at most two rounds of multiple-choice questions.',
+  'Before calling create_onboarding_draft, call list_onboarding_integrations and list_onboarding_threads for the person, then ask the user only what they have not already said, in at most two rounds of multiple-choice questions.',
   'If your app has a tool for asking multiple-choice questions (for example AskUserQuestion in Claude Code), use it so the user can click options; otherwise ask in one numbered message with the options listed.',
   'Round 1: company (NK Securities Research, India / NK Securities Research & Tech, Dubai), office (Gurugram, GIFT City, Dubai, Singapore), department (Tech, Business), employment type (Full-time, Intern).',
-  'Round 2: link expiry (for example 3 days, 7 days, 14 days, or a date), Google Sheet (the set-up names, plus None), Google Drive sync (the set-up names, plus None), and one multi-select question "Add anything else?" with Documents, Extra message, Custom subject and CC/BCC, where picking nothing means none.',
+  'Round 2: link expiry (for example 3 days, 7 days, 14 days, or a date), Google Sheet (the set-up names, plus None), Google Drive sync (the set-up names, plus None), send in thread (New email, plus the person\'s earlier emails from list_onboarding_threads as "subject, date"; skip this question and pass null when the office is Dubai or the person has no earlier emails), and one multi-select question "Add anything else?" with Documents, Extra message, Custom subject (leave it out when an earlier email thread was picked, because the subject becomes "Re: <that subject>") and CC/BCC, where picking nothing means none.',
   'Then ask only for the content of the items picked (for Documents, call create_upload_link and give the link). Never guess a required value, never ask about the same item twice, and do not ask the user to confirm before creating the draft, because nothing is sent.',
   'Create the draft as soon as you have the answers; if Documents was picked, as soon as the user says the upload is done.',
 ].join(' ');
@@ -591,8 +619,35 @@ export const listOnboardingIntegrationsTool = defineTool({
   },
 });
 
+export const listOnboardingThreadsTool = defineTool({
+  name: 'list_onboarding_threads',
+  title: 'List email threads for an onboarding',
+  description: [
+    'List earlier emails already sent to a person (group emails and one-to-one emails), newest first, so an onboarding invite can be sent as a reply in one of them.',
+    'Call this before create_onboarding_draft and offer the user "New email" plus these as "subject, date". Not for the Dubai office: Dubai invites are always new emails, so do not offer threads there and pass replyToEmailId null.',
+  ].join(' '),
+  scope: 'admin.read',
+  anyOf: MANAGE,
+  input: { ...userRef },
+  output: {
+    threads: z.array(z.object({ emailId: z.string(), subject: z.string(), sentAt: dateIST.nullable() })),
+  },
+  annotations: READ_ONLY,
+  audit: 'personal-data',
+  handler: async (input: { userId?: string; email?: string }, ctx: McpContext) => {
+    const userId = await resolveUserId(input);
+    const { threads } = await onboardingToolDeps.listInviteThreads(ctx.actor, userId);
+    const out = threads.map((thread) => ({ emailId: thread.id, subject: thread.subject, sentAt: maybeDateIST(thread.sentAt) }));
+    const summary = out.length
+      ? [`${out.length} earlier email(s) to this person, newest first:`, ...out.map((thread) => `- ${thread.subject}${thread.sentAt ? `, ${thread.sentAt.ist}` : ''} (emailId ${thread.emailId})`)].join('\n')
+      : 'No earlier emails were sent to this person, so the invite will be a new email.';
+    return { structured: { threads: out }, summary, counts: { returned: out.length }, targetIds: [userId] };
+  },
+});
+
 export const onboardingTools: ToolDef[] = [
   listOnboardingIntegrationsTool,
+  listOnboardingThreadsTool,
   listOnboardingsTool,
   getOnboardingProgressTool,
   listOnboardingDraftsTool,

@@ -17,6 +17,7 @@ import { EmailLog } from '../../src/db/models/email-log.model';
 import { AuditLog, AuditAction } from '../../src/db/models/audit-log.model';
 import { McpConfirmation } from '../../src/db/models/mcp-confirmation.model';
 import { Permission } from '../../src/db/models/permission-group.model';
+import { ScheduledEmail, ScheduledEmailStatus } from '../../src/db/models/scheduled-email.model';
 import { AdminActor, ServiceError } from '../../src/services/admin/actor';
 
 type OnboardingService = typeof import('../../src/services/admin/onboarding.service');
@@ -109,6 +110,7 @@ before(async () => {
   await OnboardingAuth.init();
   await OnboardingData.init();
   await McpConfirmation.init();
+  await ScheduledEmail.init();
 
   onboarding = await import('../../src/services/admin/onboarding.service');
 
@@ -403,4 +405,94 @@ test('reminders: refused for completed and expired onboardings, otherwise previe
     () => onboarding.sendOnboardingReminder(manager(), prepared),
     isServiceError(400, 'That onboarding is already complete.'),
   );
+});
+
+async function seedSentEmail(extra: Record<string, unknown>) {
+  return ScheduledEmail.create({
+    title: 'Welcome to the 2027 intern batch',
+    subject: 'Welcome to the 2027 intern batch',
+    contentHtml: '<p>hi</p>',
+    scheduledAt: new Date(),
+    status: ScheduledEmailStatus.Sent,
+    ...extra,
+  });
+}
+
+test('an invite sent in a group thread replies to it from the India mailbox and reminders continue the thread', async () => {
+  const joiner = await User.create({ email: 'tara@x.com', firstName: 'Tara', lastName: 'Singh' });
+  const other = await User.create({ email: 'omar@x.com', firstName: 'Omar', lastName: 'Ali' });
+  const group = await seedSentEmail({
+    recipients: [joiner._id, other._id],
+    messageId: '<group-1@nks.test>',
+    references: ['<root-0@nks.test>'],
+  });
+  await seedSentEmail({ user: joiner._id, title: 'Draft only', subject: 'Draft only', status: ScheduledEmailStatus.Pending });
+  const older = await seedSentEmail({ user: joiner._id, title: 'Offer letter', subject: 'Offer letter', messageId: '<offer-1@nks.test>', sentAt: new Date(Date.now() - DAY) });
+
+  const listed = await onboarding.listInviteThreads(manager(), String(joiner._id));
+  assert.deepEqual(listed.threads.map((thread) => thread.id).sort(), [String(group._id), String(older._id)].sort());
+  assert.ok(!JSON.stringify(listed).includes('messageId'));
+  await assert.rejects(() => onboarding.listInviteThreads(outsider(), String(joiner._id)), isServiceError(403));
+
+  const prepared = await prepareInvite(manager(), {
+    ...inviteInput(String(joiner._id)),
+    company: Company.NKSRT,
+    replyToEmailId: String(group._id),
+  });
+  assert.equal(prepared.subject, 'Re: Welcome to the 2027 intern batch');
+  assert.equal(prepared.rendered.subject, 'Re: Welcome to the 2027 intern batch');
+  assert.ok(!JSON.stringify(prepared.rendered).includes('nksecurities.ae'));
+
+  const beforeMails = mails.length;
+  const result = await onboarding.executeOnboardingInvite(manager(), JSON.parse(JSON.stringify(prepared)));
+  await waitForMails(beforeMails + 1);
+  const mail = mails[mails.length - 1];
+  assert.equal(mail.subject, 'Re: Welcome to the 2027 intern batch');
+  assert.equal(mail.inReplyTo, '<group-1@nks.test>');
+  assert.equal(mail.references, '<root-0@nks.test> <group-1@nks.test>');
+  assert.deepEqual(mail.envelopeTo.filter((address) => address.endsWith('@x.com')), ['tara@x.com']);
+  assert.match(mail.raw, /^From:.*hr@nks\.test/im);
+
+  const auth = await OnboardingAuth.findById(result.onboardingId).lean();
+  assert.equal(auth?.company, Company.NKSRT);
+  assert.equal(auth?.inviteMailbox, Company.NKSR);
+  assert.equal(String(auth?.threadEmail), String(group._id));
+  assert.equal(auth?.inviteSubject, 'Re: Welcome to the 2027 intern batch');
+  assert.deepEqual(auth?.inviteReferences, ['<root-0@nks.test>', '<group-1@nks.test>']);
+
+  const reminder = await onboarding.prepareReminder(manager(), { onboardingId: result.onboardingId });
+  assert.equal(reminder.rendered.subject, 'Re: Welcome to the 2027 intern batch');
+  assert.equal(reminder.rendered.inReplyTo, auth?.inviteMessageId);
+  const beforeReminder = mails.length;
+  await onboarding.sendOnboardingReminder(manager(), reminder);
+  await waitForMails(beforeReminder + 1);
+  const sentReminder = mails[mails.length - 1];
+  assert.equal(sentReminder.references, `<root-0@nks.test> <group-1@nks.test> ${auth?.inviteMessageId}`);
+  assert.match(sentReminder.raw, /^From:.*hr@nks\.test/im);
+});
+
+test('a thread is refused for the Dubai office, for an email not sent to the person, and for an unsent email', async () => {
+  const joiner = await User.create({ email: 'uma@x.com', firstName: 'Uma', lastName: 'Rao' });
+  const stranger = await User.create({ email: 'vik@x.com', firstName: 'Vik', lastName: 'Das' });
+  const mine = await seedSentEmail({ user: joiner._id, messageId: '<uma-1@nks.test>' });
+  const theirs = await seedSentEmail({ user: stranger._id, messageId: '<vik-1@nks.test>' });
+  const pending = await seedSentEmail({ user: joiner._id, status: ScheduledEmailStatus.Pending });
+
+  await assert.rejects(
+    () => prepareInvite(manager(), { ...inviteInput(String(joiner._id)), location: OfficeLocation.Dubai, replyToEmailId: String(mine._id) }),
+    (err: unknown) => err instanceof ServiceError && err.status === 400 && err.reason === 'thread_not_allowed',
+  );
+  for (const id of [String(theirs._id), String(pending._id), String(new Types.ObjectId())]) {
+    await assert.rejects(
+      () => prepareInvite(manager(), { ...inviteInput(String(joiner._id)), replyToEmailId: id }),
+      (err: unknown) => err instanceof ServiceError && err.status === 404 && err.reason === 'thread_not_found',
+    );
+  }
+  await assert.rejects(
+    () => prepareInvite(manager(), { ...inviteInput(String(joiner._id)), replyToEmailId: 'nope' }),
+    isServiceError(400, 'Invalid email thread.'),
+  );
+
+  const plain = await prepareInvite(manager(), { ...inviteInput(String(joiner._id)), replyToEmailId: null });
+  assert.equal(plain.subject, 'Uma Rao | Summer internship');
 });

@@ -90,6 +90,7 @@ import {
   createInvitedOnboarding,
   onboardingProgressParts,
   prepareOnboardingInviteWithAttachments,
+  listInviteThreads,
   prepareReminder,
   sendOnboardingReminder,
 } from '../services/admin/onboarding.service';
@@ -332,6 +333,7 @@ router.post('/register-onboarding', requireAdminAuth, requirePermission(Permissi
       driveId: input.driveId,
       extraFields: input.extraFields,
       title: input.title,
+      replyToEmailId: input.replyToEmailId,
     }, attachmentIds);
     const { auth, user } = await createInvitedOnboarding(actor, prepared);
 
@@ -350,6 +352,15 @@ router.post('/register-onboarding', requireAdminAuth, requirePermission(Permissi
 });
 
 const manageOnboardings = [requireAdminAuth, requirePermission(Permission.ManageOnboardings)];
+
+router.get('/onboarding-threads/:userId', ...manageOnboardings, async (req: Request, res: Response) => {
+  try {
+    const actor = await actorFromRequest(req);
+    sendServiceResult(res, 200, await listInviteThreads(actor, String(req.params.userId)));
+  } catch (err) {
+    handleServiceError(res, err, 'admin/onboarding-threads', 'Failed to load email threads.');
+  }
+});
 
 router.get('/onboarding-drafts', ...manageOnboardings, async (req: Request, res: Response) => {
   try {

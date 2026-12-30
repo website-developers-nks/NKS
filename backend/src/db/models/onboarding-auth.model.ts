@@ -76,6 +76,9 @@ export interface IOnboardingAuth extends Document {
   reminderCount: number;
   inviteMessageId?: string;
   inviteSubject?: string;
+  inviteReferences?: string[];
+  inviteMailbox?: Company;
+  threadEmail?: Types.ObjectId;
   title?: string;
   attachmentIds?: string[];
   sheetConfig?: Types.ObjectId;
@@ -119,6 +122,9 @@ const OnboardingAuthSchema = new Schema<IOnboardingAuth>(
     reminderCount: { type: Number, default: 0 },
     inviteMessageId: { type: String },
     inviteSubject: { type: String },
+    inviteReferences: { type: [String], default: undefined },
+    inviteMailbox: { type: String, enum: Object.values(Company) },
+    threadEmail: { type: Schema.Types.ObjectId, ref: 'ScheduledEmail' },
     title: { type: String },
     attachmentIds: { type: [String], default: undefined },
     sheetConfig: { type: Schema.Types.ObjectId, ref: 'SheetConfig' },
