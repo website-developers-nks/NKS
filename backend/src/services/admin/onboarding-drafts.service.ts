@@ -600,7 +600,7 @@ export async function updateDraft(actor: AdminActor, id: string, input: DraftInp
   const { set, unset } = await fieldsFrom(actor, input, mode, draft);
   const update: Record<string, unknown> = { $set: { ...set, updatedBy: actor.admin._id } };
   if (unset.length) update.$unset = Object.fromEntries(unset.map((key) => [key, 1]));
-  const saved = await OnboardingDraft.findOneAndUpdate({ _id: draft._id, status: 'draft' }, update, { new: true });
+  const saved = await OnboardingDraft.findOneAndUpdate({ _id: draft._id, status: 'draft' }, update, { returnDocument: 'after' });
   if (!saved) throw draftSent();
   const view = await loadView(draft._id as Types.ObjectId);
   await audit(actor, AuditAction.OnboardingDraftUpdated, view);
