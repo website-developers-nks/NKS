@@ -430,6 +430,7 @@ test('drafts take upload-link files and the dashboard send includes them', async
     employmentType: 'full_time',
     expirationDate: '2099-06-01',
     attachmentIds: [file.attachmentId],
+    userAnsweredOptionalItems: true,
   });
   assert.deepEqual(created.draft.attachments, [{ attachmentId: file.attachmentId, name: 'policy.pdf', size: 14 }]);
   assert.deepEqual(created.missing, []);

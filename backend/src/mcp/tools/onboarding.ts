@@ -211,7 +211,7 @@ export const getOnboardingProgressTool = defineTool({
 
 
 const AI_CANNOT_SEND =
-  'You cannot send onboarding invites: you only prepare drafts. An admin opens each draft on the Register Onboarding page of the dashboard and sends it from the form there, one draft at a time, only once nothing is missing and there are no problems.';
+  'You cannot send onboarding invites: you only prepare drafts. An admin finds each draft under View Onboardings in the dashboard (marked Draft), opens it and sends it from the form, one draft at a time, only once nothing is missing and there are no problems.';
 
 const DASHBOARD_EXTRAS = 'Session length (default 10:00), custom questions and Google Sheet/Drive sync can only be set by the admin when opening the draft in the dashboard';
 
@@ -220,24 +220,46 @@ const draftStatusEnum = z.enum(['draft', 'sent']);
 const addressList = (what: string) =>
   z.array(z.email().max(254)).max(20).optional().describe(`${what} email addresses (at most 20). An empty list removes them.`);
 
-const draftFields = {
-  company: z
-    .enum(Company)
-    .optional()
-    .describe('Hiring company: "nksecurities" (NK Securities Research, India) or "nk securities research & tech" (Dubai).'),
-  location: z.enum(OfficeLocation).optional().describe('Office: gurugram, gift_city, dubai or singapore.'),
-  department: z.enum(Department).optional().describe('tech or business.'),
-  employmentType: z.enum(EmploymentType).optional().describe('full_time or intern.'),
-  expirationDate: z
-    .string()
-    .regex(DATE_FILTER, 'Use a date like 2027-01-15 or a date-time with an offset like 2027-01-15T18:00:00+05:30.')
-    .optional()
-    .describe('When the onboarding link stops working. A plain date means the end of that day in IST (23:59:59). It must still be in the future when the admin sends the draft.'),
+const ASK_NEVER_GUESS = 'Ask the user for it; never guess or pick a default.';
+
+const companyInput = z
+  .enum(Company)
+  .describe(`Hiring company: "nksecurities" (NK Securities Research, India) or "nk securities research & tech" (Dubai). ${ASK_NEVER_GUESS}`);
+const locationInput = z.enum(OfficeLocation).describe(`Office: gurugram, gift_city, dubai or singapore. ${ASK_NEVER_GUESS}`);
+const departmentInput = z.enum(Department).describe(`tech or business. ${ASK_NEVER_GUESS}`);
+const employmentTypeInput = z.enum(EmploymentType).describe(`full_time or intern. ${ASK_NEVER_GUESS}`);
+const expirationDateInput = z
+  .string()
+  .regex(DATE_FILTER, 'Use a date like 2027-01-15 or a date-time with an offset like 2027-01-15T18:00:00+05:30.')
+  .describe(`When the onboarding link stops working. A plain date means the end of that day in IST (23:59:59). It must be in the future. ${ASK_NEVER_GUESS}`);
+
+const optionalDraftFields = {
   title: z.string().trim().max(200).optional().describe('Custom subject after the person\'s name. Default "Complete your onboarding - <company>". Empty text removes it.'),
   extraContent: z.string().max(20000).optional().describe('Optional extra message in Markdown, shown in the email above the link. Empty text removes it.'),
   cc: addressList('Extra CC'),
   bcc: addressList('BCC'),
   attachmentIds: attachmentIdsInput,
+};
+
+const draftFields = {
+  company: companyInput.optional(),
+  location: locationInput.optional(),
+  department: departmentInput.optional(),
+  employmentType: employmentTypeInput.optional(),
+  expirationDate: expirationDateInput.optional(),
+  ...optionalDraftFields,
+};
+
+const createDraftFields = {
+  company: companyInput,
+  location: locationInput,
+  department: departmentInput,
+  employmentType: employmentTypeInput,
+  expirationDate: expirationDateInput,
+  ...optionalDraftFields,
+  userAnsweredOptionalItems: z
+    .literal(true)
+    .describe('Set to true only after the user has told you, for each of documents to attach, an extra message, a custom subject, CC and BCC, what they want or that they want none (in this conversation or in their request). Never set it without asking.'),
 };
 
 const draftOutput = z.object({
@@ -342,7 +364,7 @@ function draftLines(view: DraftView): string[] {
   if (view.extraContentMarkdown?.trim()) lines.push('--- Extra message ---', view.extraContentMarkdown.trim(), '--- End of message ---');
   if (view.missing.length) lines.push(`Still missing before it can be sent: ${view.missing.join(', ')}`);
   if (view.problems.length) lines.push(`Must be fixed before it can be sent: ${view.problems.join('; ')}`);
-  if (view.ready) lines.push('Ready to send: an admin can open it on the Register Onboarding page and send it.');
+  if (view.ready) lines.push('Ready to send: an admin can open it from View Onboardings in the dashboard and send it.');
   return lines;
 }
 
@@ -350,7 +372,7 @@ function draftResult(heading: string, view: DraftView) {
   const notIncluded = draftNotIncluded(view);
   const lines = [heading, ...draftLines(view)];
   if (notIncluded.length) lines.push('Not included:', ...notIncluded.map((item) => `- ${item}`));
-  lines.push('Nothing was sent. Show this summary to the user. An admin sends the draft from the Register Onboarding page.');
+  lines.push('Nothing was sent. Show this summary to the user. An admin opens the draft from View Onboardings in the dashboard and sends it.');
   return {
     structured: { draft: draftOut(view, true), missing: view.missing, problems: view.problems, ready: view.ready, notIncluded },
     summary: lines.join('\n'),
@@ -389,8 +411,8 @@ function draftInputOf(input: DraftToolInput): DraftInput {
 const draftId = objectId('draft').describe('The draft\'s id (from create_onboarding_draft or list_onboarding_drafts).');
 
 const ASK_DRAFT_OPTIONAL = [
-  'Before calling this, ask the user about the optional items unless they already said what they want: company, office, department, employment type, link expiry date, extra message, custom subject, CC, BCC and documents to attach (use create_upload_link for documents).',
-  'Do not silently leave them out. Afterwards show the user the draft summary, including missing and notIncluded.',
+  'Before calling this, ask the user in one message for everything they have not already given: company, office, department, employment type and link expiry date (all required, never guess them), and whether they want documents attached (use create_upload_link), an extra message, a custom subject, CC or BCC.',
+  'Wait for their answers, then call this once with every value. Afterwards show the user the draft summary, including notIncluded and anything listed as problems.',
 ].join(' ');
 
 export const createOnboardingDraftTool = defineTool({
@@ -399,14 +421,14 @@ export const createOnboardingDraftTool = defineTool({
   description: [
     'Prepare an onboarding invite for one new joiner as a draft. Nothing is sent and no onboarding link is created.',
     AI_CANNOT_SEND,
-    'Only the person (userId or email) is required; everything else can be filled in now or later. missing lists what is still needed before it can be sent (company, office, department, employment type, link expiry date) and problems lists values that must be fixed first (for example a link expiry date that has passed); ready is true when an admin can send it.',
+    'The person (userId or email), company, office, department, employment type and link expiry date are all required, so every draft you create is complete. problems lists values that must be fixed before it can be sent (for example a Google Sheet that was removed); ready is true when an admin can send it.',
     'Invalid values are refused: unknown company, office, department or employment type, bad or more than 20 CC/BCC emails, a title over 200 characters, a link expiry date that is not in the future, and more attachments than allowed. Relay the error to the user and ask for a correct value.',
-    'Use search_users to find the person, or create_user if they do not exist yet. For a list of new joiners (for example a CSV), create the users and one draft per person, then tell the user to review and send the drafts in the dashboard.',
+    'Use search_users to find the person, or create_user if they do not exist yet. For a list of new joiners (for example a CSV), ask once for the values that are the same for everyone and which differ per person, create the users and one complete draft per person, then tell the user to review and send the drafts from View Onboardings in the dashboard.',
     ASK_DRAFT_OPTIONAL,
   ].join(' '),
   scope: 'admin.write',
   anyOf: MANAGE,
-  input: { ...userRef, ...draftFields },
+  input: { ...userRef, ...createDraftFields },
   output: { draft: draftOutput, ...draftMissingShape, ...draftNotIncludedShape },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   audit: 'always',

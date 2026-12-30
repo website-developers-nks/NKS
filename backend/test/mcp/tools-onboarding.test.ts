@@ -222,8 +222,9 @@ test('the onboarding, notification and audit tools are listed with the right ann
     assert.match(String(tools.get(name)?.description), /You cannot send onboarding invites/);
   }
   const createDescription = String(tools.get('create_onboarding_draft')?.description);
-  assert.match(createDescription, /ask the user about the optional items/);
-  assert.match(createDescription, /company, office, department, employment type, link expiry date, extra message, custom subject, CC, BCC and documents/);
+  assert.match(createDescription, /ask the user in one message for everything they have not already given/);
+  assert.match(createDescription, /company, office, department, employment type and link expiry date \(all required, never guess them\)/);
+  assert.match(createDescription, /documents attached \(use create_upload_link\), an extra message, a custom subject, CC or BCC/);
   assert.match(createDescription, /CSV/);
   assert.equal(tools.get('delete_onboarding_draft')?.annotations?.destructiveHint, true);
   assert.equal(tools.get('create_onboarding_draft')?.annotations?.openWorldHint, false);
@@ -324,15 +325,40 @@ test('get_onboarding_progress returns labels and never an answer', async () => {
   assert.equal(text(missing), 'Onboarding not found.');
 });
 
-test('create_onboarding_draft saves a partial draft by email, sends nothing and lists what is missing', async () => {
+const COMPLETE = {
+  company: Company.NKSR,
+  location: OfficeLocation.Gurugram,
+  department: Department.Tech,
+  employmentType: EmploymentType.FullTime,
+  expirationDate: '2099-01-15',
+  userAnsweredOptionalItems: true,
+};
+
+test('create_onboarding_draft refuses a draft with a required field missing or the optional items not answered', async () => {
+  const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
+  const before = await OnboardingDraft.countDocuments({});
+  const { tools } = await client.listTools();
+  const schema = tools.find((tool) => tool.name === 'create_onboarding_draft')?.inputSchema as { required?: string[] };
+  for (const field of ['company', 'location', 'department', 'employmentType', 'expirationDate', 'userAnsweredOptionalItems']) {
+    assert.ok(schema.required?.includes(field), `${field} should be required`);
+    const args: Record<string, unknown> = { userId: String(cara._id), ...COMPLETE };
+    delete args[field];
+    const refused = await call(client, 'create_onboarding_draft', args);
+    assert.equal(refused.isError, true, field);
+  }
+  const notAnswered = await call(client, 'create_onboarding_draft', { userId: String(cara._id), ...COMPLETE, userAnsweredOptionalItems: false });
+  assert.equal(notAnswered.isError, true);
+  assert.equal(await OnboardingDraft.countDocuments({}), before);
+});
+
+test('create_onboarding_draft saves a complete draft by email, sends nothing and lists what is not included', async () => {
   const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
   await AuditLog.deleteMany({});
   const beforeMails = mails.length;
   const beforeAuths = await OnboardingAuth.countDocuments({ user: bob._id });
   const result = await call(client, 'create_onboarding_draft', {
     email: 'BOB@x.com',
-    company: Company.NKSR,
-    expirationDate: '2099-01-15',
+    ...COMPLETE,
     extraContent: 'Bring **your laptop**',
   });
   assert.ok(!result.isError, text(result));
@@ -342,7 +368,8 @@ test('create_onboarding_draft saves a partial draft by email, sends nothing and 
   assert.equal(out.draft.preparedBy, 'Olga Ops via AI (Claude)');
   assert.equal(out.draft.extraContent, 'Bring **your laptop**');
   assert.equal(out.draft.expiresAt.iso, '2099-01-15T18:29:59.000Z');
-  assert.deepEqual(out.missing, ['Office location', 'Department', 'Employment type']);
+  assert.deepEqual(out.missing, []);
+  assert.equal(out.ready, true);
   assert.deepEqual(out.notIncluded, [
     'Session length (default 10:00), custom questions and Google Sheet/Drive sync can only be set by the admin when opening the draft in the dashboard',
     'No attachments (use create_upload_link to add files)',
@@ -351,7 +378,7 @@ test('create_onboarding_draft saves a partial draft by email, sends nothing and 
     'No BCC',
   ]);
   assert.match(text(result), /Nothing was sent/);
-  assert.match(text(result), /Register Onboarding page/);
+  assert.match(text(result), /View Onboardings/);
   await settle();
   assert.equal(mails.length, beforeMails);
   assert.equal(await OnboardingAuth.countDocuments({ user: bob._id }), beforeAuths);
@@ -368,7 +395,7 @@ test('create_onboarding_draft saves a partial draft by email, sends nothing and 
 
 test('update and delete work only on the AI\'s own drafts for the same admin', async () => {
   const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
-  const mine = (await ok(client, 'create_onboarding_draft', { userId: String(cara._id), cc: ['hr@x.com'] })).draft;
+  const mine = (await ok(client, 'create_onboarding_draft', { userId: String(cara._id), ...COMPLETE, cc: ['hr@x.com'] })).draft;
   const updated = await ok(client, 'update_onboarding_draft', {
     draftId: mine.id,
     location: OfficeLocation.Dubai,
@@ -380,7 +407,7 @@ test('update and delete work only on the AI\'s own drafts for the same admin', a
   assert.equal(updated.draft.location, OfficeLocation.Dubai);
   assert.equal(updated.draft.title, 'Welcome');
   assert.deepEqual(updated.draft.cc, []);
-  assert.deepEqual(updated.missing, ['Company', 'Link expiry date']);
+  assert.deepEqual(updated.missing, []);
 
   const dashboardDraft = await OnboardingDraft.create({ user: cara._id, createdBy: olga._id, createdVia: 'dashboard' });
   const veraDraft = await OnboardingDraft.create({ user: cara._id, createdBy: vera._id, createdVia: 'ai', mcpClientName: 'ChatGPT' });
@@ -404,10 +431,10 @@ test('draft tools refuse clearly invalid values with a message the AI can relay'
   const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
   const before = await OnboardingDraft.countDocuments({});
   const pastDay = new Date(Date.now() - 2 * DAY).toISOString().slice(0, 10);
-  const past = await call(client, 'create_onboarding_draft', { userId: String(cara._id), expirationDate: pastDay });
+  const past = await call(client, 'create_onboarding_draft', { userId: String(cara._id), ...COMPLETE, expirationDate: pastDay });
   assert.equal(past.isError, true);
   assert.match(text(past), /Link expiry date must be in the future/);
-  const badDate = await call(client, 'create_onboarding_draft', { userId: String(cara._id), expirationDate: '2099-13-45' });
+  const badDate = await call(client, 'create_onboarding_draft', { userId: String(cara._id), ...COMPLETE, expirationDate: '2099-13-45' });
   assert.equal(badDate.isError, true);
   assert.match(text(badDate), /Link expiry date must be a valid date/);
   for (const args of [
@@ -420,12 +447,12 @@ test('draft tools refuse clearly invalid values with a message the AI can relay'
     { title: 'x'.repeat(201) },
     { attachmentIds: Array.from({ length: 11 }, () => String(new Types.ObjectId())) },
   ]) {
-    const refused = await call(client, 'create_onboarding_draft', { userId: String(cara._id), ...args });
+    const refused = await call(client, 'create_onboarding_draft', { userId: String(cara._id), ...COMPLETE, ...args });
     assert.equal(refused.isError, true, JSON.stringify(args));
   }
   assert.equal(await OnboardingDraft.countDocuments({}), before);
 
-  const mine = (await ok(client, 'create_onboarding_draft', { userId: String(cara._id) })).draft;
+  const mine = (await ok(client, 'create_onboarding_draft', { userId: String(cara._id), ...COMPLETE })).draft;
   const pastUpdate = await call(client, 'update_onboarding_draft', { draftId: mine.id, expirationDate: pastDay });
   assert.equal(pastUpdate.isError, true);
   assert.match(text(pastUpdate), /Link expiry date must be in the future/);
@@ -436,18 +463,14 @@ test('draft tools report problems and readiness so the AI can say what to fix be
   const client = await connect(olgaGrant, ['admin.read', 'admin.write']);
   const full = await call(client, 'create_onboarding_draft', {
     userId: String(cara._id),
-    company: Company.NKSR,
-    location: OfficeLocation.Gurugram,
-    department: Department.Tech,
-    employmentType: EmploymentType.FullTime,
-    expirationDate: '2099-01-15',
+    ...COMPLETE,
   });
   const out = full.structuredContent as Structured;
   assert.deepEqual(out.missing, []);
   assert.deepEqual(out.problems, []);
   assert.equal(out.ready, true);
   assert.equal(out.draft.ready, true);
-  assert.match(text(full), /Ready to send: an admin can open it on the Register Onboarding page and send it/);
+  assert.match(text(full), /Ready to send: an admin can open it from View Onboardings in the dashboard and send it/);
 
   await OnboardingDraft.updateOne({ _id: out.draft.id }, { $set: { expirationDate: new Date(Date.now() - DAY) } });
   const changed = await call(client, 'update_onboarding_draft', { draftId: out.draft.id, title: 'Welcome' });

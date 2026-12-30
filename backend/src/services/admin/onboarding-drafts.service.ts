@@ -512,7 +512,7 @@ async function loadEditable(actor: AdminActor, id: string): Promise<IOnboardingD
   if (isAi(actor) && (draft.createdVia !== 'ai' || String(draft.createdBy) !== String(actor.admin._id))) {
     throw new ServiceError(
       403,
-      'The AI can only change or delete drafts it created for you. Ask an admin to change this draft on the Register Onboarding page.',
+      'The AI can only change or delete drafts it created for you. Ask an admin to change this draft from View Onboardings in the dashboard.',
       'draft_not_editable',
     );
   }

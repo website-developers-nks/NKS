@@ -403,6 +403,7 @@ test('no read or preview tool returns answers, document names, keys, OTPs or pas
     expirationDate: new Date(Date.now() + 10 * DAY).toISOString(),
     title: 'Summer internship',
     extraContent: 'Bring your laptop',
+    userAnsweredOptionalItems: true,
   });
   assert.equal(draft.draft.status, 'draft');
   await call(client, 'list_onboarding_drafts', {});

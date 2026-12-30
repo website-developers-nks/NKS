@@ -959,23 +959,12 @@
 
     var DRAFTS_URL = API_BASE + '/onboarding-drafts';
     var DRAFTS_PAGE_SIZE = 25;
-    var draftsBody = document.getElementById('ro-drafts-body');
-    var draftsTable = document.getElementById('ro-drafts-table');
-    var draftsMessage = document.getElementById('ro-drafts-message');
-    var draftsMoreBtn = document.getElementById('ro-drafts-more');
-    var draftsTitle = document.getElementById('ro-drafts-title');
     var draftBanner = document.getElementById('ro-draft-banner');
     var draftBannerText = document.getElementById('ro-draft-banner-text');
     var draftCloseBtn = document.getElementById('ro-draft-close');
     var saveDraftBtn = document.getElementById('ro-save-draft-btn');
     var submitDefaultText = registerOnboardingSubmitBtn ? registerOnboardingSubmitBtn.textContent.replace(/\s+/g, ' ').trim() : 'Register Onboarding';
     var openDraft = null;
-    var draftsCache = [];
-    var draftsCursor = null;
-    var draftsLoading = false;
-    var draftsInFlight = Promise.resolve();
-    var draftsReloadQueued = false;
-
     function jsonRequest(method, url, body) {
       var options = { method: method, credentials: 'include', headers: { 'Accept': 'application/json' } };
       if (body !== undefined) {
@@ -989,20 +978,6 @@
       return (result && result.data && typeof result.data.error === 'string' && result.data.error) || fallback;
     }
 
-    function formatIst(value) {
-      var date = new Date(value);
-      if (!value || isNaN(date.getTime())) return '';
-      return date.toLocaleString('en-IN', {
-        timeZone: 'Asia/Kolkata',
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-        hour12: true
-      }) + ' IST';
-    }
-
     function personLabel(person) {
       if (!person) return 'Unknown person';
       return person.name ? person.name + ' (' + person.email + ')' : person.email;
@@ -1012,216 +987,6 @@
       var admin = draft.createdBy ? (draft.createdBy.name || draft.createdBy.email) : 'An admin';
       if (draft.createdVia === 'ai') return admin + ' via AI (' + (draft.mcpClientName || 'AI app') + ')';
       return admin;
-    }
-
-    var COMPANY_LABELS = {
-      nksecurities: 'NKSR',
-      'nk securities research & tech': 'NKSRT'
-    };
-
-    function draftReady(draft) {
-      if (typeof draft.ready === 'boolean') return draft.ready;
-      return !(draft.missing && draft.missing.length) && !(draft.problems && draft.problems.length);
-    }
-
-    function draftStatusNote(draft) {
-      if (draft.needsAttention) return draft.attention || 'This draft needs attention.';
-      if (draftReady(draft)) return 'Ready to send';
-      var parts = ['Needs completing.'];
-      if (draft.missing && draft.missing.length) parts.push('Missing: ' + draft.missing.join(', ') + '.');
-      if (draft.problems && draft.problems.length) parts.push('To fix: ' + draft.problems.join('; ') + '.');
-      return parts.join(' ');
-    }
-
-    function cell(row, text, tag) {
-      var el = document.createElement(tag || 'td');
-      if (tag === 'th') el.setAttribute('scope', 'row');
-      if (text !== undefined && text !== null) el.textContent = text;
-      row.appendChild(el);
-      return el;
-    }
-
-    function renderDraftRow(draft) {
-      var row = document.createElement('tr');
-      row.dataset.draftId = draft.id;
-      if (draft.needsAttention) row.className = 'is-attention';
-
-      var personCell = cell(row, null, 'th');
-      var name = document.createElement('span');
-      name.className = 'ro-draft-person';
-      name.textContent = draft.person ? (draft.person.name || draft.person.email) : 'Unknown person';
-      personCell.appendChild(name);
-      if (draft.person && draft.person.name) {
-        var email = document.createElement('span');
-        email.className = 'ro-draft-email';
-        email.textContent = draft.person.email;
-        personCell.appendChild(email);
-      }
-
-      cell(row, draft.company ? (COMPANY_LABELS[draft.company] || draft.company) : 'Not set');
-      cell(row, preparedBy(draft));
-      cell(row, formatIst(draft.createdAt));
-      cell(row, String((draft.attachments || []).length));
-      var statusCell = cell(row, draftStatusNote(draft));
-      statusCell.className = draft.needsAttention ? 'ro-draft-status is-attention' : (draftReady(draft) ? 'ro-draft-status is-ready' : 'ro-draft-status is-missing');
-
-      var actions = cell(row);
-      actions.className = 'ro-draft-actions';
-      if (!draft.needsAttention) {
-        var openBtn = document.createElement('button');
-        openBtn.type = 'button';
-        openBtn.className = 'onboarding-row-btn';
-        openBtn.textContent = draftReady(draft) ? 'Open' : 'Open to complete';
-        openBtn.setAttribute('aria-label', (draftReady(draft) ? 'Open the draft for ' : 'Open and complete the draft for ') + personLabel(draft.person));
-        openBtn.addEventListener('click', function () { openDraftById(draft.id); });
-        actions.appendChild(openBtn);
-
-        var deleteBtn = document.createElement('button');
-        deleteBtn.type = 'button';
-        deleteBtn.className = 'onboarding-row-btn is-danger';
-        deleteBtn.textContent = 'Delete';
-        deleteBtn.setAttribute('aria-label', 'Delete the draft for ' + personLabel(draft.person));
-        deleteBtn.addEventListener('click', function () { deleteDraft(draft); });
-        actions.appendChild(deleteBtn);
-      }
-
-      draftsBody.appendChild(row);
-    }
-
-    function renderDrafts() {
-      draftsBody.textContent = '';
-      draftsCache.forEach(renderDraftRow);
-      draftsTable.hidden = draftsCache.length === 0;
-      draftsMessage.hidden = draftsCache.length !== 0;
-      if (!draftsCache.length) draftsMessage.textContent = 'No drafts waiting. Use Save as draft below to keep an onboarding for later.';
-      draftsMoreBtn.hidden = !draftsCursor;
-    }
-
-    function loadDrafts(more) {
-      if (draftsLoading) {
-        if (!more) draftsReloadQueued = true;
-        return draftsInFlight;
-      }
-      draftsLoading = true;
-      var url = DRAFTS_URL + '?status=&limit=' + DRAFTS_PAGE_SIZE;
-      if (more && draftsCursor) url += '&cursor=' + encodeURIComponent(draftsCursor);
-      if (!more) {
-        draftsMessage.hidden = draftsCache.length !== 0;
-        if (!draftsCache.length) draftsMessage.textContent = 'Loading drafts…';
-      }
-
-      draftsInFlight = jsonRequest('GET', url)
-        .then(function (result) {
-          if (handleApiFailure(result)) return;
-          if (result.status !== 200 || !result.data || !Array.isArray(result.data.drafts)) {
-            draftsCache = more ? draftsCache : [];
-            renderDrafts();
-            draftsMessage.hidden = false;
-            draftsMessage.textContent = errorText(result, 'Could not load drafts.');
-            return;
-          }
-          draftsCache = more ? draftsCache.concat(result.data.drafts) : result.data.drafts;
-          draftsCursor = result.data.nextCursor || null;
-          renderDrafts();
-        })
-        .catch(function (err) {
-          console.error('[register-onboarding] drafts fetch failed:', err);
-          draftsMessage.hidden = false;
-          draftsMessage.textContent = 'Could not load drafts.';
-        })
-        .finally(function () {
-          draftsLoading = false;
-          if (draftsReloadQueued) {
-            draftsReloadQueued = false;
-            return loadDrafts();
-          }
-        });
-      return draftsInFlight;
-    }
-
-    draftsMoreBtn.addEventListener('click', function () { loadDrafts(true); });
-
-    var confirmModal = document.getElementById('ro-confirm-modal');
-    var confirmTitle = document.getElementById('ro-confirm-title');
-    var confirmMessage = document.getElementById('ro-confirm-message');
-    var confirmOkBtn = document.getElementById('ro-confirm-ok');
-    var confirmResolver = null;
-    var confirmReturnFocus = null;
-
-    function settleConfirm(value) {
-      if (confirmModal.hidden) return;
-      confirmModal.hidden = true;
-      var resolve = confirmResolver;
-      confirmResolver = null;
-      if (confirmReturnFocus && document.contains(confirmReturnFocus)) confirmReturnFocus.focus();
-      confirmReturnFocus = null;
-      if (resolve) resolve(value);
-    }
-
-    function askConfirm(opts) {
-      return new Promise(function (resolve) {
-        confirmReturnFocus = document.activeElement;
-        confirmResolver = resolve;
-        confirmTitle.textContent = opts.title;
-        confirmMessage.textContent = opts.message || '';
-        confirmOkBtn.textContent = opts.confirmLabel || 'Confirm';
-        confirmOkBtn.classList.toggle('is-danger', !!opts.danger);
-        confirmModal.hidden = false;
-        confirmOkBtn.focus();
-      });
-    }
-
-    Array.prototype.forEach.call(confirmModal.querySelectorAll('[data-confirm-cancel]'), function (el) {
-      el.addEventListener('click', function () { settleConfirm(false); });
-    });
-    confirmOkBtn.addEventListener('click', function () { settleConfirm(true); });
-
-    document.addEventListener('keydown', function (event) {
-      if (confirmModal.hidden) return;
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        settleConfirm(false);
-        return;
-      }
-      if (event.key === 'Tab') {
-        var cancelBtn = document.getElementById('ro-confirm-cancel');
-        var target = document.activeElement === confirmOkBtn ? cancelBtn : confirmOkBtn;
-        event.preventDefault();
-        event.stopPropagation();
-        target.focus();
-      }
-    }, true);
-
-    function focusDraftsTitle() {
-      if (draftsTitle) draftsTitle.focus();
-    }
-
-    function deleteDraft(draft) {
-      askConfirm({
-        title: 'Delete this draft?',
-        message: 'The draft for ' + personLabel(draft.person) + ' will be removed. Nothing has been sent to them.',
-        confirmLabel: 'Delete draft',
-        danger: true
-      }).then(function (ok) {
-        if (!ok) return;
-        jsonRequest('DELETE', DRAFTS_URL + '/' + encodeURIComponent(draft.id))
-          .then(function (result) {
-            if (handleApiFailure(result)) return;
-            if (result.status !== 200) {
-              showToast(errorText(result, 'Could not delete the draft.'), 'error');
-              loadDrafts();
-              return;
-            }
-            showToast('Draft deleted.', 'success');
-            if (openDraft && openDraft.id === draft.id) resetToBlankForm();
-            loadDrafts().then(focusDraftsTitle);
-          })
-          .catch(function (err) {
-            console.error('[register-onboarding] draft delete failed:', err);
-            showToast('Could not delete the draft.', 'error');
-          });
-      });
     }
 
     function setSelectValue(id, value) {
@@ -1386,13 +1151,11 @@
           if (handleApiFailure(result)) { if (onFail) onFail(); return; }
           if (result.status !== 200 || !result.data || !result.data.id) {
             showToast(errorText(result, 'Could not open the draft.'), 'error');
-            loadDrafts();
             if (onFail) onFail();
             return;
           }
           if (result.data.status !== 'draft') {
             showToast('This draft was already sent.', 'error');
-            loadDrafts();
             if (onFail) onFail();
             return;
           }
@@ -1409,8 +1172,7 @@
 
     function handleDraftGone(result) {
       if (result.status === 409 && result.data && result.data.reason === 'draft_changed') {
-        setFormStatus(registerOnboardingStatus, 'Someone changed this draft while it was being sent, so nothing was sent. Open it again from the list to send the latest version.', 'error');
-        loadDrafts();
+        setFormStatus(registerOnboardingStatus, 'Someone changed this draft while it was being sent, so nothing was sent. Open it again from View Onboardings to send the latest version.', 'error');
         return true;
       }
       if (result.status !== 409 && result.status !== 404) return false;
@@ -1419,7 +1181,6 @@
         : 'This draft was deleted, so it can no longer be changed. The form has been cleared.';
       resetToBlankForm();
       setFormStatus(registerOnboardingStatus, message, 'error');
-      loadDrafts();
       return true;
     }
 
@@ -1458,8 +1219,8 @@
             if (missing.length) savedNote += ' Still needed before sending: ' + missing.join(', ') + '.';
             if (problems.length) savedNote += ' To fix before sending: ' + problems.join('; ') + '.';
             if (!missing.length && !problems.length) savedNote += ' It is ready to send.';
+            savedNote += ' You can find it later under View Onboardings.';
             setFormStatus(registerOnboardingStatus, savedNote, 'success');
-            loadDrafts();
             return;
           }
           if (wasOpen && handleDraftGone(result)) {
@@ -1513,7 +1274,6 @@
               sentLinkEl.textContent = window.location.origin + '/verify-onboarding.html?id=' + encodeURIComponent(result.data.onboardingKey);
               registerOnboardingStatus.appendChild(sentLinkEl);
             }
-            loadDrafts();
             return;
           }
           if (result.status === 409 || result.status === 404) {
@@ -1521,12 +1281,10 @@
             return;
           }
           setFormStatus(registerOnboardingStatus, errorText(result, 'Could not send the invite. The draft was saved.'), 'error');
-          loadDrafts();
         })
         .catch(function (err) {
           console.error('[register-onboarding] draft send failed:', err);
           setFormStatus(registerOnboardingStatus, 'Something went wrong while sending. Check the onboardings list before trying again.', 'error');
-          loadDrafts();
         })
         .finally(function () {
           registerOnboardingSubmitBtn.disabled = false;
@@ -1682,7 +1440,6 @@
           }
 
           showPanel('ro-content-panel');
-          loadDrafts();
 
           var from = getParam('from');
           var draftParam = from ? null : getParam('draft');

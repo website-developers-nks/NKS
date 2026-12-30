@@ -12,7 +12,7 @@ Addendum to `2026-12-28-admin-mcp-server-design.md`. Where the two disagree, thi
 ## Decisions (made by the user, 2026-12-29)
 
 1. The AI can no longer send onboarding invites. It creates, edits, lists and deletes **onboarding drafts**. An admin sends them from the dashboard.
-2. Dashboard: the Register Onboarding page gets **Save as draft** and a **Drafts** list. A draft is opened in the normal form, completed or edited and sent from there, one at a time (multi-select send was removed: every send goes through the form's checks). Dashboard admins can save their own drafts too.
+2. Dashboard: the Register Onboarding page gets **Save as draft**. Drafts are listed only in View Onboardings, with a **Draft** badge (the Register Onboarding page has no drafts list). A draft is opened from there in the normal form, completed or edited and sent from there, one at a time (multi-select send was removed: every send goes through the form's checks). Dashboard admins can save their own drafts too.
 3. The AI can no longer send reminders. It can still report who is pending, how many reminders were sent and when the last one went out.
 4. Attachments from the AI come **only** from upload links the AI created (option B). The AI cannot attach files the admin uploaded in the dashboard any other way.
 
@@ -83,7 +83,7 @@ Audit actions: `onboarding.draft_created`, `onboarding.draft_updated`, `onboardi
 
 | Tool | Does |
 |---|---|
-| `create_onboarding_draft` | `userId` or `email`, optional company/location/department/employmentType/expirationDate/title/extraContent/cc/bcc/attachmentIds. Returns the draft summary, `missing` (fields still needed before it can be sent), `problems` (values to fix), `ready` and `notIncluded` ("session length, custom questions and Google Sheet/Drive sync can only be set by the admin when opening the draft"). The description says plainly that the AI cannot send invites: an admin reviews and sends drafts on the Register Onboarding page. |
+| `create_onboarding_draft` | `userId` or `email`, required company/location/department/employmentType/expirationDate and `userAnsweredOptionalItems: true` (so the AI must ask for every field and about documents, message, subject, CC and BCC before creating), optional title/extraContent/cc/bcc/attachmentIds. Returns the draft summary, `missing` (fields still needed before it can be sent), `problems` (values to fix), `ready` and `notIncluded` ("session length, custom questions and Google Sheet/Drive sync can only be set by the admin when opening the draft"). The description says plainly that the AI cannot send invites: an admin opens drafts from View Onboardings and sends them from the form. |
 | `update_onboarding_draft` | Only drafts with `createdVia='ai'` created by the same admin, still in draft status |
 | `delete_onboarding_draft` | Same restriction |
 | `list_onboarding_drafts` | Scope `admin.read`; Manage Onboardings or View Onboarding List. Drafts summary, with status filter. |

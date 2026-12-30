@@ -3364,74 +3364,13 @@ a.form-submit {
   cursor: pointer;
 }
 
-.ro-drafts {
-  margin: 8px 0 32px;
-  padding-bottom: 24px;
-  border-bottom: 1px solid var(--border);
-  --ro-warn: #ffab91;
-  --ro-bad: #ff8a80;
-  --ro-good: #81c784;
-}
-
-[data-theme="light"] .ro-drafts {
-  --ro-warn: #8a4b00;
-  --ro-bad: #b71c1c;
-  --ro-good: #2e7d32;
-}
-
-.ro-drafts-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 12px;
-}
-
-.ro-drafts-title {
-  margin-bottom: 6px;
-}
-
-.ro-drafts-title:focus,
 .ro-draft-banner:focus {
   outline: none;
 }
 
-.ro-drafts-title:focus-visible,
 .ro-draft-banner:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-}
-
-.ro-draft-person,
-.ro-draft-email {
-  display: block;
-}
-
-.ro-draft-email {
-  font-weight: 400;
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-
-.ro-draft-status.is-missing {
-  color: var(--ro-warn);
-}
-
-.ro-draft-status.is-attention {
-  color: var(--ro-bad);
-  font-weight: 500;
-}
-
-.ro-drafts-table td.ro-draft-actions {
-  white-space: nowrap;
-}
-
-.ro-draft-actions .onboarding-row-btn + .onboarding-row-btn {
-  margin-left: 8px;
-}
-
-.ro-drafts-more {
-  margin-top: 12px;
 }
 
 .ro-draft-banner {
@@ -3457,7 +3396,6 @@ a.form-submit {
 }
 
 @media (max-width: 720px) {
-  .ro-drafts-head,
   .ro-draft-banner {
     flex-direction: column;
     align-items: stretch;
