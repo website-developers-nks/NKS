@@ -271,7 +271,7 @@ const createDraftFields = {
   ...optionalDraftFields,
   userAnsweredOptionalItems: z
     .literal(true)
-    .describe('Set to true only after the user has told you, for each of documents to attach, an extra message, a custom subject, CC and BCC, what they want or that they want none (in this conversation or in their request). Never set it without asking.'),
+    .describe('Set to true once the user has answered the "Add anything else?" question (picking some items, or none) or already said what they want. Items they did not pick are none: never ask about them again.'),
 };
 
 const draftOutput = z.object({
@@ -443,10 +443,16 @@ function draftInputOf(input: DraftToolInput): DraftInput {
 
 const draftId = objectId('draft').describe('The draft\'s id (from create_onboarding_draft or list_onboarding_drafts).');
 
-const ASK_DRAFT_OPTIONAL = [
-  'Before calling this, call list_onboarding_integrations, then ask the user in one message for everything they have not already given: company, office, department, employment type and link expiry date (all required, never guess them), which Google Sheet should record the answers and which Google Drive sync should file the documents (or none, naming the ones set up), and whether they want documents attached (use create_upload_link), an extra message, a custom subject, CC or BCC.',
-  'Wait for their answers, then call this once with every value. Afterwards show the user the draft summary, including notIncluded and anything listed as problems.',
+const DRAFT_QUESTIONS = [
+  'Before calling create_onboarding_draft, call list_onboarding_integrations, then ask the user only what they have not already said, in at most two rounds of multiple-choice questions.',
+  'If your app has a tool for asking multiple-choice questions (for example AskUserQuestion in Claude Code), use it so the user can click options; otherwise ask in one numbered message with the options listed.',
+  'Round 1: company (NK Securities Research, India / NK Securities Research & Tech, Dubai), office (Gurugram, GIFT City, Dubai, Singapore), department (Tech, Business), employment type (Full-time, Intern).',
+  'Round 2: link expiry (for example 3 days, 7 days, 14 days, or a date), Google Sheet (the set-up names, plus None), Google Drive sync (the set-up names, plus None), and one multi-select question "Add anything else?" with Documents, Extra message, Custom subject and CC/BCC, where picking nothing means none.',
+  'Then ask only for the content of the items picked (for Documents, call create_upload_link and give the link). Never guess a required value, never ask about the same item twice, and do not ask the user to confirm before creating the draft, because nothing is sent.',
+  'Create the draft as soon as you have the answers; if Documents was picked, as soon as the user says the upload is done.',
 ].join(' ');
+
+const ASK_DRAFT_OPTIONAL = `${DRAFT_QUESTIONS} Afterwards show the user the draft summary, including notIncluded and anything listed as problems.`;
 
 export const createOnboardingDraftTool = defineTool({
   name: 'create_onboarding_draft',

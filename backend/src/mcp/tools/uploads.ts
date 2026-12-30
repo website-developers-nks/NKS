@@ -94,6 +94,7 @@ export const listUploadLinkFilesTool = defineTool({
     'List the files the user has uploaded through a link from create_upload_link: attachmentId, file name, size in bytes and upload time.',
     'Pass the attachmentIds to preview_email_to_user, preview_group_email, create_onboarding_draft or update_onboarding_draft. File contents are never shown here.',
     'If the list is empty, the user has not uploaded yet: ask them to finish on the upload page.',
+    'Name the files to the user and carry on straight away (for an onboarding draft, create or update it now); do not ask them to confirm the files.',
   ].join(' '),
   scope: 'admin.write',
   anyOf: UPLOAD_PERMISSIONS,

@@ -225,10 +225,12 @@ test('the onboarding, notification and audit tools are listed with the right ann
     assert.match(String(tools.get(name)?.description), /You cannot send onboarding invites/);
   }
   const createDescription = String(tools.get('create_onboarding_draft')?.description);
-  assert.match(createDescription, /call list_onboarding_integrations, then ask the user in one message for everything they have not already given/);
-  assert.match(createDescription, /which Google Sheet should record the answers and which Google Drive sync should file the documents/);
-  assert.match(createDescription, /company, office, department, employment type and link expiry date \(all required, never guess them\)/);
-  assert.match(createDescription, /documents attached \(use create_upload_link\), an extra message, a custom subject, CC or BCC/);
+  assert.match(createDescription, /call list_onboarding_integrations, then ask the user only what they have not already said, in at most two rounds of multiple-choice questions/);
+  assert.match(createDescription, /AskUserQuestion in Claude Code/);
+  assert.match(createDescription, /Round 1: company .*office .*department .*employment type/);
+  assert.match(createDescription, /Round 2: link expiry .*Google Sheet .*Google Drive sync .*"Add anything else\?" with Documents, Extra message, Custom subject and CC\/BCC/);
+  assert.match(createDescription, /never ask about the same item twice, and do not ask the user to confirm before creating the draft/);
+  assert.match(createDescription, /as soon as the user says the upload is done/);
   assert.match(createDescription, /CSV/);
   assert.equal(tools.get('delete_onboarding_draft')?.annotations?.destructiveHint, true);
   assert.equal(tools.get('create_onboarding_draft')?.annotations?.openWorldHint, false);
