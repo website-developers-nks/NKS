@@ -12,6 +12,9 @@ import onboardingRouter from './routes/onboarding.router';
 import docUploadRouter from './routes/doc-upload.router';
 import adminRouter from './routes/admin.router';
 import cronRouter from './routes/cron.router';
+import mcpConsentRouter from './mcp/auth/consent.router';
+import mcpUploadRouter from './mcp/upload.router';
+import mcpRouter, { isMcpPublicPath } from './mcp/router';
 
 const app = express();
 
@@ -41,6 +44,8 @@ app.use(helmet({
   crossOriginEmbedderPolicy: false,
 }));
 
+app.use(mcpRouter);
+
 // CORS configuration
 app.use(cors({
   origin: (origin, callback) => {
@@ -66,7 +71,7 @@ const globalLimiter = rateLimit({
   // Let express-rate-limit use default IP detection (works with trust proxy)
   skip: (req: Request) => {
     // Skip rate limiting for health checks
-    return req.path === '/api/ping' || req.path === '/api/ping/';
+    return req.path === '/api/ping' || req.path === '/api/ping/' || isMcpPublicPath(req.path);
   },
 });
 
@@ -84,6 +89,8 @@ app.use('/api/onboarding', onboardingRouter);
 app.use('/api/docs', docUploadRouter);
 app.use('/api/admin', adminRouter);
 app.use('/api/cron', cronRouter);
+app.use('/api/mcp/oauth', mcpConsentRouter);
+app.use('/api/mcp/upload', mcpUploadRouter);
 
 // 404 handler for API routes (Express 5 syntax)
 app.use('/api/{*path}', (_req: Request, res: Response) => {

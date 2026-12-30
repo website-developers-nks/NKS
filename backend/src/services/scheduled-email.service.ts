@@ -1,5 +1,11 @@
 import { Types } from 'mongoose';
-import { ScheduledEmail, IScheduledEmail, ScheduledEmailStatus, CombinedAddressing } from '../db/models/scheduled-email.model';
+import {
+  ScheduledEmail,
+  IScheduledEmail,
+  ScheduledEmailStatus,
+  CombinedAddressing,
+  ScheduledEmailCreatedVia,
+} from '../db/models/scheduled-email.model';
 import { IUser } from '../db/models/user.model';
 import { Company } from '../db/models/onboarding-auth.model';
 import { emailEngine, getSenderByCompany, EmailAddress } from '../email';
@@ -118,6 +124,7 @@ export async function deliverScheduledEmail(record: IScheduledEmail): Promise<De
         createdBy: claimed.createdBy,
         batchId: claimed.batchId,
         userGroup: claimed.userGroup,
+        ...(claimed.createdVia === 'ai' ? { via: 'ai' as const, mcpClientName: claimed.mcpClientName } : {}),
       },
     );
 
@@ -225,6 +232,8 @@ export interface CreateScheduledEmailInput {
   attachments?: Types.ObjectId[];
   replyTo?: Types.ObjectId;
   createdBy?: Types.ObjectId;
+  createdVia?: ScheduledEmailCreatedVia;
+  mcpClientName?: string;
 }
 
 function toDocument(input: CreateScheduledEmailInput) {
@@ -250,6 +259,8 @@ function toDocument(input: CreateScheduledEmailInput) {
     attachments: input.attachments?.length ? input.attachments : undefined,
     replyTo: input.replyTo,
     createdBy: input.createdBy,
+    createdVia: input.createdVia,
+    mcpClientName: input.mcpClientName,
   };
 }
 

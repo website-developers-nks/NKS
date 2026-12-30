@@ -731,6 +731,7 @@
           : null),
         // Who composed it - the admin, not the recipient.
         detailField('Sent by', email.sentBy ? email.sentBy.name + ' (' + email.sentBy.email + ')' : 'Unknown'),
+        detailField('Sent via', email.createdVia === 'ai' ? 'AI' + (email.mcpClientName ? ' (' + email.mcpClientName + ')' : '') : null),
         detailField('Subject', email.subject),
         detailField('In reply to', email.replyTo ? email.replyTo.subject : null),
         detailField('Accepted by mail server', email.delivery && email.delivery.accepted.length ? email.delivery.accepted.join(', ') : null),

@@ -188,6 +188,7 @@
       placeholder.textContent = 'Select a user…';
       placeholder.disabled = true;
       placeholder.selected = true;
+      placeholder.defaultSelected = true;
       userIdSelect.appendChild(placeholder);
 
       users.forEach(function (user) {
@@ -199,10 +200,12 @@
       });
     }
 
+    var usersReady = Promise.resolve();
+
     function loadUserList(selectUserId) {
       setUserSelectMessage('Loading users…');
 
-      fetch(API_BASE + '/get-user-list', {
+      usersReady = fetch(API_BASE + '/get-user-list', {
         method: 'GET',
         credentials: 'include',
         headers: { 'Accept': 'application/json' }
@@ -225,6 +228,7 @@
           console.error('[register-onboarding] get-user-list failed:', err);
           setUserSelectMessage('Could not load users');
         });
+      return usersReady;
     }
 
     var titleInput = document.getElementById('ro-title');
@@ -479,6 +483,7 @@
           });
 
           driveSelect.value = selectedId || '';
+          driveSelect.dataset.loaded = 'true';
         })
         .catch(function (err) {
           console.error('[register-onboarding] drive fetch failed:', err);
@@ -499,6 +504,7 @@
           }
           sheetsCache = result.data.sheets;
           renderSheetOptions(selectedId);
+          sheetSelect.dataset.loaded = 'true';
         })
         .catch(function (err) {
           console.error('[register-onboarding] sheets fetch failed:', err);
@@ -782,7 +788,7 @@
       roAttachments = roAttachments.filter(function (a) { return a !== att; });
       renderAttachmentsList();
 
-      if (!att.id) return;
+      if (!att.id || att.kept) return;
 
       fetch(API_BASE + '/attachments/' + encodeURIComponent(att.id), {
         method: 'DELETE',
@@ -864,7 +870,7 @@
           return;
         }
 
-        if (new Date(expirationDate).getTime() <= Date.now()) {
+        if (new Date(openDraft ? draftExpiryValue(expirationDate) : expirationDate).getTime() <= Date.now()) {
           setFormStatus(registerOnboardingStatus, 'Expiration date must be in the future.', 'error');
           return;
         }
@@ -876,6 +882,11 @@
 
         if (roAttachments.some(function (a) { return a.error; })) {
           setFormStatus(registerOnboardingStatus, 'Remove the failed attachment(s) before submitting.', 'error');
+          return;
+        }
+
+        if (openDraft) {
+          sendOpenDraft();
           return;
         }
 
@@ -944,6 +955,342 @@
             registerOnboardingSubmitBtn.textContent = originalText;
           });
       });
+    }
+
+    var DRAFTS_URL = API_BASE + '/onboarding-drafts';
+    var DRAFTS_PAGE_SIZE = 25;
+    var draftBanner = document.getElementById('ro-draft-banner');
+    var draftBannerText = document.getElementById('ro-draft-banner-text');
+    var draftCloseBtn = document.getElementById('ro-draft-close');
+    var saveDraftBtn = document.getElementById('ro-save-draft-btn');
+    var submitDefaultText = registerOnboardingSubmitBtn ? registerOnboardingSubmitBtn.textContent.replace(/\s+/g, ' ').trim() : 'Register Onboarding';
+    var openDraft = null;
+    function jsonRequest(method, url, body) {
+      var options = { method: method, credentials: 'include', headers: { 'Accept': 'application/json' } };
+      if (body !== undefined) {
+        options.headers['Content-Type'] = 'application/json';
+        options.body = JSON.stringify(body);
+      }
+      return fetch(url, options).then(parseJson);
+    }
+
+    function errorText(result, fallback) {
+      return (result && result.data && typeof result.data.error === 'string' && result.data.error) || fallback;
+    }
+
+    function personLabel(person) {
+      if (!person) return 'Unknown person';
+      return person.name ? person.name + ' (' + person.email + ')' : person.email;
+    }
+
+    function preparedBy(draft) {
+      var admin = draft.createdBy ? (draft.createdBy.name || draft.createdBy.email) : 'An admin';
+      if (draft.createdVia === 'ai') return admin + ' via AI (' + (draft.mcpClientName || 'AI app') + ')';
+      return admin;
+    }
+
+    function setSelectValue(id, value) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      el.value = value || '';
+      if (el.value !== (value || '')) el.value = '';
+    }
+
+    function dateInputValue(value) {
+      if (!value) return '';
+      var date = new Date(value);
+      return isNaN(date.getTime()) ? '' : date.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    }
+
+    function draftExpiryValue(value) {
+      if (!value) return null;
+      if (openDraft && openDraft.expirationDate && value === dateInputValue(openDraft.expirationDate)) {
+        return new Date(openDraft.expirationDate).toISOString();
+      }
+      return value + 'T23:59:59+05:30';
+    }
+
+    function keptConfig(select, stored) {
+      if (openDraft && select && select.dataset.loaded !== 'true') return stored || null;
+      return select && select.value ? select.value : null;
+    }
+
+    function listValue(id) {
+      var parsed = parseEmailListInput(document.getElementById(id).value);
+      if (!parsed) return [];
+      return Array.isArray(parsed) ? parsed : [parsed];
+    }
+
+    function draftPayload() {
+      var value = function (id) { return document.getElementById(id).value.trim(); };
+      var ttl = sessionLengthToSeconds(document.getElementById('ro-ttl').value);
+      var markdown = extraContentInput.value.trim();
+      return {
+        userId: value('ro-user-id'),
+        company: value('ro-company') || null,
+        location: value('ro-location') || null,
+        department: value('ro-department') || null,
+        employmentType: value('ro-employment-type') || null,
+        expirationDate: draftExpiryValue(value('ro-expiration-date')),
+        ttl: ttl && ttl > 0 ? ttl : null,
+        title: titleInput && titleInput.value.trim() ? titleInput.value.trim() : null,
+        extraContent: markdown ? markdownToHtml(markdown) : null,
+        extraContentMarkdown: markdown || null,
+        cc: listValue('ro-cc'),
+        bcc: listValue('ro-bcc'),
+        attachmentIds: roAttachments.filter(function (a) { return a.id; }).map(function (a) { return a.id; }),
+        extraFields: extraFieldsDraft.length ? extraFieldsDraft : null,
+        sheetId: keptConfig(sheetSelect, openDraft && openDraft.sheetId),
+        driveId: keptConfig(driveSelect, openDraft && openDraft.driveId)
+      };
+    }
+
+    function putOpenDraft() {
+      return jsonRequest('PUT', DRAFTS_URL + '/' + encodeURIComponent(openDraft.id), draftPayload());
+    }
+
+    function showDraftMode(draft) {
+      openDraft = draft;
+      draftBannerText.textContent = 'Editing draft prepared by ' + preparedBy(draft) + ' for ' + personLabel(draft.person) + ' — Save keeps it as a draft, Send sends the invite.';
+      draftBanner.hidden = false;
+      saveDraftBtn.textContent = 'Save draft';
+      registerOnboardingSubmitBtn.textContent = 'Send invite';
+      roAttachments.forEach(function (att) { if (att.id) att.kept = true; });
+    }
+
+    function hideDraftMode() {
+      openDraft = null;
+      draftBanner.hidden = true;
+      draftBannerText.textContent = '';
+      saveDraftBtn.textContent = 'Save as draft';
+      registerOnboardingSubmitBtn.textContent = submitDefaultText;
+    }
+
+    function clearFormFields() {
+      registerOnboardingForm.reset();
+      resetAttachments();
+      resetExtraFieldsDraft();
+      if (templateSelect) templateSelect.value = '';
+    }
+
+    function resetToBlankForm() {
+      hideDraftMode();
+      clearFormFields();
+      clearFormStatus(registerOnboardingStatus);
+      if (sheetSelect) sheetSelect.value = '';
+      if (driveSelect) driveSelect.value = '';
+      syncInviteSubjectPlaceholder();
+    }
+
+    draftCloseBtn.addEventListener('click', function () {
+      resetToBlankForm();
+      document.getElementById('ro-company').focus();
+    });
+
+    function fillFormFromDraft(draft) {
+      clearFormFields();
+      clearFormStatus(registerOnboardingStatus);
+      setSelectValue('ro-company', draft.company);
+      setSelectValue('ro-location', draft.location);
+      setSelectValue('ro-department', draft.department);
+      setSelectValue('ro-employment-type', draft.employmentType);
+      if (draft.ttl) document.getElementById('ro-ttl').value = secondsToSessionLength(draft.ttl);
+      document.getElementById('ro-expiration-date').value = dateInputValue(draft.expirationDate);
+      if (titleInput) titleInput.value = draft.title || '';
+      document.getElementById('ro-cc').value = (draft.cc || []).join(', ');
+      document.getElementById('ro-bcc').value = (draft.bcc || []).join(', ');
+      extraContentInput.value = draft.extraContentMarkdown || draft.extraContent || '';
+
+      extraFieldsDraft = (draft.extraFields || []).map(function (f) {
+        return { label: f.label, type: f.type, required: !!f.required, help: f.help,
+          maxLength: f.maxLength, min: f.min, max: f.max, options: f.options };
+      });
+      renderExtraFields();
+
+      roAttachments = (draft.attachments || []).map(function (a) {
+        return { id: a.id, originalName: a.originalName, sizeBytes: a.sizeBytes, kept: true };
+      });
+      renderAttachmentsList();
+
+      if (sheetSelect) sheetSelect.value = draft.sheetId || '';
+      if (driveSelect) driveSelect.value = draft.driveId || '';
+      saveDraftBtn.disabled = true;
+      registerOnboardingSubmitBtn.disabled = true;
+      Promise.all([
+        loadSheets(draft.sheetId || undefined),
+        loadDriveConfigs(draft.driveId || undefined),
+        usersReady.catch(function () {})
+      ]).then(function () {
+        if (openDraft && openDraft.id === draft.id) {
+          saveDraftBtn.disabled = false;
+          registerOnboardingSubmitBtn.disabled = false;
+        }
+      });
+
+      var userId = draft.person ? draft.person.id : '';
+      usersReady.then(function () {
+        if (!userId) return;
+        var exists = Array.prototype.some.call(userIdSelect.options, function (o) { return o.value === userId; });
+        if (!exists) {
+          var opt = document.createElement('option');
+          opt.value = userId;
+          opt.textContent = draft.person.name ? draft.person.name + ' — ' + draft.person.email : draft.person.email;
+          userIdSelect.appendChild(opt);
+        }
+        userIdSelect.value = userId;
+        syncInviteSubjectPlaceholder();
+      });
+
+      showDraftMode(draft);
+      syncInviteSubjectPlaceholder();
+    }
+
+    function openDraftById(id, onFail) {
+      jsonRequest('GET', DRAFTS_URL + '/' + encodeURIComponent(id))
+        .then(function (result) {
+          if (handleApiFailure(result)) { if (onFail) onFail(); return; }
+          if (result.status !== 200 || !result.data || !result.data.id) {
+            showToast(errorText(result, 'Could not open the draft.'), 'error');
+            if (onFail) onFail();
+            return;
+          }
+          if (result.data.status !== 'draft') {
+            showToast('This draft was already sent.', 'error');
+            if (onFail) onFail();
+            return;
+          }
+          fillFormFromDraft(result.data);
+          draftBanner.scrollIntoView({ block: 'start', behavior: 'smooth' });
+          draftBanner.focus({ preventScroll: true });
+        })
+        .catch(function (err) {
+          console.error('[register-onboarding] draft fetch failed:', err);
+          showToast('Could not open the draft.', 'error');
+          if (onFail) onFail();
+        });
+    }
+
+    function handleDraftGone(result) {
+      if (result.status === 409 && result.data && result.data.reason === 'draft_changed') {
+        setFormStatus(registerOnboardingStatus, 'Someone changed this draft while it was being sent, so nothing was sent. Open it again from View Onboardings to send the latest version.', 'error');
+        return true;
+      }
+      if (result.status !== 409 && result.status !== 404) return false;
+      var message = result.status === 409
+        ? 'This draft was already sent, so it can no longer be changed. The form has been cleared.'
+        : 'This draft was deleted, so it can no longer be changed. The form has been cleared.';
+      resetToBlankForm();
+      setFormStatus(registerOnboardingStatus, message, 'error');
+      return true;
+    }
+
+    function saveDraft() {
+      clearFormStatus(registerOnboardingStatus);
+      if (!document.getElementById('ro-user-id').value.trim()) {
+        setFormStatus(registerOnboardingStatus, 'Choose the user this onboarding is for before saving a draft.', 'error');
+        document.getElementById('ro-user-id').focus();
+        return;
+      }
+      if (roAttachmentsUploading > 0) {
+        setFormStatus(registerOnboardingStatus, 'Please wait for attachments to finish uploading.', 'error');
+        return;
+      }
+      if (roAttachments.some(function (a) { return a.error; })) {
+        setFormStatus(registerOnboardingStatus, 'Remove the failed attachment(s) before saving.', 'error');
+        return;
+      }
+
+      var wasOpen = !!openDraft;
+      var originalText = saveDraftBtn.textContent;
+      saveDraftBtn.disabled = true;
+      registerOnboardingSubmitBtn.disabled = true;
+      saveDraftBtn.textContent = 'Saving…';
+
+      var request = wasOpen ? putOpenDraft() : jsonRequest('POST', DRAFTS_URL, draftPayload());
+      request
+        .then(function (result) {
+          if (handleApiFailure(result)) return;
+          if ((result.status === 200 || result.status === 201) && result.data && result.data.id) {
+            showDraftMode(result.data);
+            originalText = saveDraftBtn.textContent;
+            var missing = result.data.missing || [];
+            var problems = result.data.problems || [];
+            var savedNote = wasOpen ? 'Draft updated.' : 'Draft saved.';
+            if (missing.length) savedNote += ' Still needed before sending: ' + missing.join(', ') + '.';
+            if (problems.length) savedNote += ' To fix before sending: ' + problems.join('; ') + '.';
+            if (!missing.length && !problems.length) savedNote += ' It is ready to send.';
+            savedNote += ' You can find it later under View Onboardings.';
+            setFormStatus(registerOnboardingStatus, savedNote, 'success');
+            return;
+          }
+          if (wasOpen && handleDraftGone(result)) {
+            originalText = saveDraftBtn.textContent;
+            return;
+          }
+          setFormStatus(registerOnboardingStatus, errorText(result, 'Could not save the draft.'), 'error');
+        })
+        .catch(function (err) {
+          console.error('[register-onboarding] draft save failed:', err);
+          setFormStatus(registerOnboardingStatus, 'Could not save the draft. Please try again.', 'error');
+        })
+        .finally(function () {
+          saveDraftBtn.disabled = false;
+          registerOnboardingSubmitBtn.disabled = false;
+          saveDraftBtn.textContent = originalText;
+        });
+    }
+
+    saveDraftBtn.addEventListener('click', saveDraft);
+
+    function sendOpenDraft() {
+      var draftId = openDraft.id;
+      registerOnboardingSubmitBtn.disabled = true;
+      saveDraftBtn.disabled = true;
+      registerOnboardingSubmitBtn.textContent = 'Sending…';
+
+      putOpenDraft()
+        .then(function (saved) {
+          if (handleApiFailure(saved)) return null;
+          if (saved.status !== 200 || !saved.data || !saved.data.id) {
+            if (handleDraftGone(saved)) return null;
+            setFormStatus(registerOnboardingStatus, errorText(saved, 'Could not save the draft before sending.'), 'error');
+            return null;
+          }
+          showDraftMode(saved.data);
+          return jsonRequest('POST', DRAFTS_URL + '/' + encodeURIComponent(draftId) + '/send');
+        })
+        .then(function (result) {
+          if (!result || handleApiFailure(result)) return;
+          if (result.status === 200 && result.data && result.data.status === 'sent') {
+            var who = personLabel(result.data.person || (openDraft && openDraft.person));
+            resetToBlankForm();
+            setFormStatus(registerOnboardingStatus, 'Onboarding invite sent to ' + who + '. The draft is marked as sent.', 'success');
+            if (result.data.onboardingKey) {
+              registerOnboardingStatus.appendChild(document.createElement('br'));
+              registerOnboardingStatus.appendChild(document.createTextNode('Onboarding link ready:'));
+              registerOnboardingStatus.appendChild(document.createElement('br'));
+              var sentLinkEl = document.createElement('span');
+              sentLinkEl.className = 'admin-result-value';
+              sentLinkEl.textContent = window.location.origin + '/verify-onboarding.html?id=' + encodeURIComponent(result.data.onboardingKey);
+              registerOnboardingStatus.appendChild(sentLinkEl);
+            }
+            return;
+          }
+          if (result.status === 409 || result.status === 404) {
+            handleDraftGone(result);
+            return;
+          }
+          setFormStatus(registerOnboardingStatus, errorText(result, 'Could not send the invite. The draft was saved.'), 'error');
+        })
+        .catch(function (err) {
+          console.error('[register-onboarding] draft send failed:', err);
+          setFormStatus(registerOnboardingStatus, 'Something went wrong while sending. Check the onboardings list before trying again.', 'error');
+        })
+        .finally(function () {
+          registerOnboardingSubmitBtn.disabled = false;
+          saveDraftBtn.disabled = false;
+          registerOnboardingSubmitBtn.textContent = openDraft ? 'Send invite' : submitDefaultText;
+        });
     }
 
     var previewFormBtn = document.getElementById('ro-preview-form-btn');
@@ -1095,9 +1442,12 @@
           showPanel('ro-content-panel');
 
           var from = getParam('from');
+          var draftParam = from ? null : getParam('draft');
           loadTemplates();
           if (from) {
             prefillFromOnboarding(from);
+          } else if (draftParam) {
+            loadUserList();
           } else {
             loadUserList();
             loadSheets();
@@ -1105,6 +1455,16 @@
           }
           resetAttachments();
           resetExtraFieldsDraft();
+
+          if (draftParam) {
+            if (window.history && window.history.replaceState) {
+              window.history.replaceState(null, '', window.location.pathname);
+            }
+            openDraftById(draftParam, function () {
+              loadSheets();
+              loadDriveConfigs();
+            });
+          }
         })
         .catch(function (err) {
           console.error('[register-onboarding] auth check failed:', err);

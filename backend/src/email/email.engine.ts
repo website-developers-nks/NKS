@@ -11,6 +11,8 @@ export interface EmailLogContext {
   createdBy?: Types.ObjectId;
   batchId?: Types.ObjectId;
   userGroup?: Types.ObjectId;
+  via?: 'ai';
+  mcpClientName?: string;
 }
 
 function addressList(value: EmailAddress | EmailAddress[] | undefined): EmailAddress[] {

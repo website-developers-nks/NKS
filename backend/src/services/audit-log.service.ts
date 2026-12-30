@@ -26,10 +26,20 @@ const CATEGORY_BY_ACTION: Record<AuditAction, AuditCategory> = {
   [AuditAction.OnboardingExpired]: AuditCategory.Onboarding,
   [AuditAction.OnboardingReminded]: AuditCategory.Onboarding,
   [AuditAction.OnboardingExported]: AuditCategory.Onboarding,
+  [AuditAction.OnboardingDraftCreated]: AuditCategory.Onboarding,
+  [AuditAction.OnboardingDraftUpdated]: AuditCategory.Onboarding,
+  [AuditAction.OnboardingDraftDeleted]: AuditCategory.Onboarding,
+  [AuditAction.OnboardingDraftSent]: AuditCategory.Onboarding,
   [AuditAction.DocumentDownloaded]: AuditCategory.Document,
   [AuditAction.ConfigSheetChanged]: AuditCategory.Config,
   [AuditAction.ConfigDriveChanged]: AuditCategory.Config,
   [AuditAction.ConfigSlackChanged]: AuditCategory.Config,
+  [AuditAction.AiConnected]: AuditCategory.Ai,
+  [AuditAction.AiRevoked]: AuditCategory.Ai,
+  [AuditAction.AiTokenReuseDetected]: AuditCategory.Ai,
+  [AuditAction.AiToolCalled]: AuditCategory.Ai,
+  [AuditAction.AiUploadLinkCreated]: AuditCategory.Ai,
+  [AuditAction.AiFileUploaded]: AuditCategory.Ai,
 };
 
 export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
@@ -49,10 +59,20 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   [AuditAction.OnboardingExpired]: 'Expired onboarding',
   [AuditAction.OnboardingReminded]: 'Sent onboarding reminder',
   [AuditAction.OnboardingExported]: 'Exported onboarding data',
+  [AuditAction.OnboardingDraftCreated]: 'Saved onboarding draft',
+  [AuditAction.OnboardingDraftUpdated]: 'Updated onboarding draft',
+  [AuditAction.OnboardingDraftDeleted]: 'Deleted onboarding draft',
+  [AuditAction.OnboardingDraftSent]: 'Sent onboarding draft',
   [AuditAction.DocumentDownloaded]: 'Downloaded document',
   [AuditAction.ConfigSheetChanged]: 'Changed Google Sheet config',
   [AuditAction.ConfigDriveChanged]: 'Changed Google Drive config',
   [AuditAction.ConfigSlackChanged]: 'Changed Slack config',
+  [AuditAction.AiConnected]: 'AI app connected',
+  [AuditAction.AiRevoked]: 'AI app disconnected',
+  [AuditAction.AiTokenReuseDetected]: 'AI token reuse detected',
+  [AuditAction.AiToolCalled]: 'AI tool used',
+  [AuditAction.AiUploadLinkCreated]: 'AI upload link created',
+  [AuditAction.AiFileUploaded]: 'File uploaded through AI link',
 };
 
 export const AUDIT_CATEGORY_LABELS: Record<AuditCategory, string> = {
@@ -62,12 +82,14 @@ export const AUDIT_CATEGORY_LABELS: Record<AuditCategory, string> = {
   [AuditCategory.Onboarding]: 'Onboarding',
   [AuditCategory.Document]: 'Documents',
   [AuditCategory.Config]: 'Integrations',
+  [AuditCategory.Ai]: 'AI',
 };
 
 export interface AuditActor {
   userId?: Types.ObjectId | string;
   email?: string;
   label: string;
+  meta?: Record<string, unknown>;
 }
 
 export interface RecordAuditInput {
@@ -87,13 +109,19 @@ function clientIp(req: Request): string | undefined {
 }
 
 /** Build an actor descriptor from the authenticated admin on the request. */
-export function adminActor(admin: IUser): AuditActor {
+export function adminActor(
+  admin: IUser,
+  via?: { kind: 'mcp'; clientName: string; grantId: string },
+): AuditActor {
   const name = `${admin.firstName ?? ''} ${admin.lastName ?? ''}`.trim();
-  return {
+  const base = name || admin.email;
+  const actor: AuditActor = {
     userId: admin._id as Types.ObjectId,
     email: admin.email,
-    label: name || admin.email,
+    label: via ? `${base} (via ${via.clientName})` : base,
   };
+  if (via) actor.meta = { via: 'ai' };
+  return actor;
 }
 
 /** Pull the request's client IP and user-agent for audit context. */
@@ -123,7 +151,7 @@ export async function recordAudit(input: RecordAuditInput): Promise<void> {
       targetLabel: input.target?.label,
       ip: input.ip,
       userAgent: input.userAgent,
-      meta: input.meta,
+      meta: input.actor.meta || input.meta ? { ...input.meta, ...input.actor.meta } : undefined,
     });
   } catch (err) {
     console.error('[audit] persist failed', (err as Error).message);
@@ -167,6 +195,7 @@ export interface ListAuditParams {
   q?: string;
   from?: string;
   to?: string;
+  viaAi?: boolean;
 }
 
 export interface ListAuditResult {
@@ -221,6 +250,9 @@ export async function listAuditLogs(params: ListAuditParams): Promise<ListAuditR
   if (fromDate && !Number.isNaN(fromDate.getTime())) created.$gte = fromDate;
   if (toDate && !Number.isNaN(toDate.getTime())) created.$lte = toDate;
   if (Object.keys(created).length) filter.createdAt = created;
+
+  if (params.viaAi === true) filter['meta.via'] = 'ai';
+  else if (params.viaAi === false) filter['meta.via'] = { $ne: 'ai' };
 
   if (typeof params.q === 'string' && params.q.trim()) {
     const escaped = params.q.trim().slice(0, 100).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

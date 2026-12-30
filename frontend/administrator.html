@@ -19,10 +19,10 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&display=swap"></noscript>
 
-  <link rel="stylesheet" href="css/styles.css?v=1798127716">
-  <link rel="stylesheet" href="css/accessibility.css?v=1798127716">
+  <link rel="stylesheet" href="css/styles.css?v=1798559459">
+  <link rel="stylesheet" href="css/accessibility.css?v=1798559459">
 
-  <link rel="stylesheet" href="css/admin.css?v=1798127716">
+  <link rel="stylesheet" href="css/admin.css?v=1798559459">
 </head>
 <body>
   <div id="splash" role="status" aria-label="Loading">
@@ -201,6 +201,58 @@
           Ask another admin to update it.
         </p>
 
+        <section class="ai-apps-card" id="admin-ai-apps-card" aria-labelledby="ai-apps-title" hidden>
+          <h3 id="ai-apps-title" tabindex="-1">Connected AI apps</h3>
+          <p class="body-text">Add this as a custom connector in Claude or ChatGPT, then approve access when asked.</p>
+          <div class="ai-connector">
+            <label for="ai-connector-url">Connector URL</label>
+            <div class="ai-connector-row">
+              <input type="text" id="ai-connector-url" readonly>
+              <button type="button" class="onboarding-row-btn" id="ai-connector-copy">Copy</button>
+            </div>
+          </div>
+          <div class="ai-apps-table-wrap">
+            <table class="ai-apps-table" id="ai-apps-table" hidden>
+              <caption class="sr-only">AI apps connected to your account</caption>
+              <thead>
+                <tr>
+                  <th scope="col">App</th>
+                  <th scope="col">Access</th>
+                  <th scope="col">Connected</th>
+                  <th scope="col">Last used</th>
+                  <th scope="col">Expires</th>
+                  <th scope="col"><span class="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody id="ai-apps-body"></tbody>
+            </table>
+          </div>
+          <p class="onboardings-message" id="ai-apps-message" hidden></p>
+          <div class="sr-only" id="ai-apps-status" role="status" aria-live="polite"></div>
+        </section>
+
+        <section class="ai-apps-card" id="admin-all-ai-apps-card" aria-labelledby="all-ai-apps-title" hidden>
+          <h3 id="all-ai-apps-title" tabindex="-1">All connected AI apps</h3>
+          <p class="body-text">Every admin's connected AI apps. Disconnecting one signs that app out straight away.</p>
+          <div class="ai-apps-table-wrap">
+            <table class="ai-apps-table" id="all-ai-apps-table" hidden>
+              <caption class="sr-only">AI apps connected by all admins</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Admin</th>
+                  <th scope="col">App</th>
+                  <th scope="col">Last used</th>
+                  <th scope="col">Expires</th>
+                  <th scope="col"><span class="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody id="all-ai-apps-body"></tbody>
+            </table>
+          </div>
+          <p class="onboardings-message" id="all-ai-apps-message" hidden></p>
+          <div class="sr-only" id="all-ai-apps-status" role="status" aria-live="polite"></div>
+        </section>
+
         <div class="admin-dashboard-footer">
           <button type="button" class="markdown-preview-btn" id="admin-change-password-btn">Change password</button>
         </div>
@@ -271,13 +323,14 @@
       </button>
       <button type="button" class="admin-modal-close" aria-label="Close" data-modal-close>&#10005;</button>
       <h3>Onboardings</h3>
-      <p class="body-text">Search and filter registered onboarding links. Click a completed onboarding to view its submitted data.</p>
+      <p class="body-text">Search and filter onboarding links and saved drafts. Click a completed onboarding to view its submitted data, or a draft to open it.</p>
 
       <div class="onboardings-toolbar">
         <input type="text" id="vo-search" class="toolbar-search" placeholder="Search by name or email…">
         <div class="select-wrapper onboardings-filter">
           <select id="vo-status-filter">
             <option value="">All statuses</option>
+            <option value="draft">Draft</option>
             <option value="pending">Pending</option>
             <option value="completed">Completed</option>
             <option value="expired">Expired</option>
@@ -612,12 +665,12 @@
 
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
-  <script src="js/vendor/three.min.js?v=1798127716"></script>
-  <script src="js/row-menu.js?v=1798127716"></script>
-  <script src="js/bundle-b.js?v=1798127716"></script>
-  <script src="js/modal-expand.js?v=1798127716"></script>
-  <script src="js/modal-a11y.js?v=1798127716"></script>
-  <script src="js/admin.js?v=1798127716"></script>
+  <script src="js/vendor/three.min.js?v=1798559459"></script>
+  <script src="js/row-menu.js?v=1798559459"></script>
+  <script src="js/bundle-b.js?v=1798559459"></script>
+  <script src="js/modal-expand.js?v=1798559459"></script>
+  <script src="js/modal-a11y.js?v=1798559459"></script>
+  <script src="js/admin.js?v=1798559459"></script>
 
 </body>
 </html>

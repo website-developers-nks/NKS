@@ -7,6 +7,7 @@ export enum AuditCategory {
   Onboarding = 'onboarding',
   Document = 'document',
   Config = 'config',
+  Ai = 'ai',
 }
 
 export enum AuditAction {
@@ -29,12 +30,23 @@ export enum AuditAction {
   OnboardingExpired = 'onboarding.expired',
   OnboardingReminded = 'onboarding.reminded',
   OnboardingExported = 'onboarding.exported',
+  OnboardingDraftCreated = 'onboarding.draft_created',
+  OnboardingDraftUpdated = 'onboarding.draft_updated',
+  OnboardingDraftDeleted = 'onboarding.draft_deleted',
+  OnboardingDraftSent = 'onboarding.draft_sent',
 
   DocumentDownloaded = 'document.downloaded',
 
   ConfigSheetChanged = 'config.sheet_changed',
   ConfigDriveChanged = 'config.drive_changed',
   ConfigSlackChanged = 'config.slack_changed',
+
+  AiConnected = 'ai.connected',
+  AiRevoked = 'ai.revoked',
+  AiTokenReuseDetected = 'ai.token_reuse_detected',
+  AiToolCalled = 'ai.tool_called',
+  AiUploadLinkCreated = 'ai.upload_link_created',
+  AiFileUploaded = 'ai.file_uploaded',
 }
 
 export type AuditOutcome = 'success' | 'failure';

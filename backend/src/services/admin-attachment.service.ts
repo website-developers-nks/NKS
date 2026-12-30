@@ -3,7 +3,7 @@ import { PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from '@aws-sd
 import { Types } from 'mongoose';
 import { Readable } from 'stream';
 import { r2, R2_BUCKET } from '../lib/r2';
-import { AdminAttachment } from '../db/models/admin-attachment.model';
+import { AdminAttachment, AdminAttachmentSource } from '../db/models/admin-attachment.model';
 import { EmailAttachment } from '../email/base.email';
 
 export const MAX_ADMIN_ATTACHMENT_BYTES = 10 * 1024 * 1024;
@@ -16,9 +16,15 @@ export interface AdminAttachmentSummary {
   sizeBytes: number;
 }
 
+export interface AdminAttachmentOrigin {
+  source: AdminAttachmentSource;
+  uploadLink?: Types.ObjectId;
+}
+
 export async function uploadAdminAttachment(
   file: Express.Multer.File,
   uploadedBy: Types.ObjectId,
+  origin?: AdminAttachmentOrigin,
 ): Promise<AdminAttachmentSummary> {
   const key = `admin-attachments/${uploadedBy.toString()}/${randomUUID()}-${file.originalname}`;
 
@@ -35,6 +41,7 @@ export async function uploadAdminAttachment(
     mimeType: file.mimetype,
     sizeBytes: file.size,
     path: key,
+    ...(origin ? { source: origin.source, uploadLink: origin.uploadLink } : {}),
   });
 
   return {
