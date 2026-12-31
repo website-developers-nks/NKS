@@ -303,7 +303,7 @@
     }
 
     function openDraftInForm(item) {
-      window.location.href = 'register-onboarding.html?draft=' + encodeURIComponent(item.id);
+      window.location.href = 'register-onboarding?draft=' + encodeURIComponent(item.id);
     }
 
     function deleteDraftFromList(item) {
@@ -2037,7 +2037,7 @@
     }
 
     function openResendOnboarding(item) {
-      window.location.href = 'register-onboarding.html?from=' + encodeURIComponent(item.id);
+      window.location.href = 'register-onboarding?from=' + encodeURIComponent(item.id);
     }
 
     function applyOnboardingsFilter() {

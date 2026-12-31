@@ -68,7 +68,7 @@
       showPanel('panel-expired');
     }
 
-    var ONBOARDING_FORM_URL = 'onboarding-form.html';
+    var ONBOARDING_FORM_URL = 'onboarding-form';
     var REDIRECT_SECONDS = 10;
     var redirectTimer = null;
 

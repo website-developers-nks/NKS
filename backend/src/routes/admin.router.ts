@@ -280,7 +280,7 @@ router.post('/create-user', requireAdminAuth, requirePermission(Permission.Manag
             firstName: user.firstName,
             email: user.email,
             password,
-            adminUrl: process.env.ADMIN_BASE_URL ? `${process.env.ADMIN_BASE_URL}/administrator.html` : undefined,
+            adminUrl: process.env.ADMIN_BASE_URL ? `${process.env.ADMIN_BASE_URL}/administrator` : undefined,
           },
           { from: getSenderByCompany(Company.NKSR) },
         ),

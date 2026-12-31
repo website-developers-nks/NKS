@@ -2,7 +2,7 @@
   'use strict';
 
   var API_BASE = '/api/admin';
-  var ADMIN_PAGE = 'administrator.html';
+  var ADMIN_PAGE = 'administrator';
 
   var PREVIEW_STORAGE_KEY = 'nk-onboarding-form-preview';
 
@@ -1052,7 +1052,7 @@
             if (handleApiFailure(result)) return;
 
             if (result.status === 201 && result.data && result.data.onboardingKey) {
-              var link = window.location.origin + '/verify-onboarding.html?id=' + encodeURIComponent(result.data.onboardingKey);
+              var link = window.location.origin + '/verify-onboarding?id=' + encodeURIComponent(result.data.onboardingKey);
               registerOnboardingForm.reset();
               resetAttachments();
               resetExtraFieldsDraft();
@@ -1399,7 +1399,7 @@
               registerOnboardingStatus.appendChild(document.createElement('br'));
               var sentLinkEl = document.createElement('span');
               sentLinkEl.className = 'admin-result-value';
-              sentLinkEl.textContent = window.location.origin + '/verify-onboarding.html?id=' + encodeURIComponent(result.data.onboardingKey);
+              sentLinkEl.textContent = window.location.origin + '/verify-onboarding?id=' + encodeURIComponent(result.data.onboardingKey);
               registerOnboardingStatus.appendChild(sentLinkEl);
             }
             return;
@@ -1476,7 +1476,7 @@
 
         if (!formPreviewModal || !formPreviewFrame) return;
 
-        formPreviewFrame.src = 'onboarding-form.html?preview=1&t=' + Date.now();
+        formPreviewFrame.src = 'onboarding-form?preview=1&t=' + Date.now();
         formPreviewModal.hidden = false;
         document.body.style.overflow = 'hidden';
         document.documentElement.style.overflow = 'hidden';

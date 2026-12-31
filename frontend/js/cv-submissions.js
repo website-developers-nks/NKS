@@ -2,7 +2,7 @@
   'use strict';
 
   var API_BASE = '/api/admin';
-  var ADMIN_PAGE = 'administrator.html';
+  var ADMIN_PAGE = 'administrator';
   var PAGE_SIZE = 25;
   var VIEW_PERMISSION = 'view_cv_submissions';
   var STATUS_LABELS = { new: 'New', reviewed: 'Reviewed', shortlisted: 'Shortlisted', rejected: 'Rejected' };

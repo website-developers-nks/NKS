@@ -154,7 +154,7 @@ test('authorize stores only the hashed request id and redirects to the consent p
   );
   assert.equal(redirects.length, 1);
   const target = new URL(redirects[0], 'https://admin.example.com');
-  assert.equal(target.pathname, '/mcp-authorize.html');
+  assert.equal(target.pathname, '/mcp-authorize');
   const plain = target.searchParams.get('request');
   assert.ok(plain && plain.length >= 43);
   assert.equal(await McpAuthRequest.countDocuments({ requestIdHash: plain }), 0);

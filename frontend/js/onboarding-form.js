@@ -96,7 +96,7 @@
       reasonEl.textContent = VERIFY_FAIL_MESSAGES[reason] || 'You need to verify your identity before continuing with onboarding.';
     }
     var link = document.querySelector('#verify-now-link');
-    if (link) link.href = 'verify-onboarding.html?id=' + encodeURIComponent(onboardingKey);
+    if (link) link.href = 'verify-onboarding?id=' + encodeURIComponent(onboardingKey);
     showStatePanel(verifyFailedPanel);
   }
 

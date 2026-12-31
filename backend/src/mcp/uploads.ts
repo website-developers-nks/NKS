@@ -17,7 +17,7 @@ export const UPLOAD_TOKEN_PREFIX = 'nksu_';
 export const UPLOAD_LINK_TTL_MS = 30 * 60_000;
 export const UPLOAD_LINK_MAX_FILES = MAX_ADMIN_ATTACHMENTS_PER_EMAIL;
 export const UPLOAD_MAX_BYTES = MAX_ADMIN_ATTACHMENT_BYTES;
-export const UPLOAD_PAGE_PATH = '/mcp-upload.html';
+export const UPLOAD_PAGE_PATH = '/mcp-upload';
 export const UPLOAD_PERMISSIONS = [Permission.ManageOnboardings, Permission.EmailUsers];
 const MAX_PURPOSE = 200;
 

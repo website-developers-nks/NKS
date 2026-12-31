@@ -58,7 +58,7 @@
   //                                   is the last group granting Manage Permissions
   var API_BASE = '/api/admin';
 
-  var ADMIN_PAGE = 'administrator.html';
+  var ADMIN_PAGE = 'administrator';
 
   // Mirrors Permission in backend/src/db/models/permission-group.model.ts.
   var PERMISSIONS = {
@@ -1000,7 +1000,7 @@
     var userGroupsCache = [];
 
     function groupPageUrl(group) {
-      return 'user-group.html?id=' + encodeURIComponent(group.id);
+      return 'user-group?id=' + encodeURIComponent(group.id);
     }
 
     function renderUserGroupRow(group) {

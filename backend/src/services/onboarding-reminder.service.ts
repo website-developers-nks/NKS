@@ -71,7 +71,7 @@ export function buildReminderFilter(now: Date) {
 }
 
 export function onboardingUrlFor(company: Company, onboardingKey: string): string {
-  return `${onboardingBaseUrl(company)}/verify-onboarding.html?id=${onboardingKey}`;
+  return `${onboardingBaseUrl(company)}/verify-onboarding?id=${onboardingKey}`;
 }
 
 export function buildReminderEmail(auth: IOnboardingAuth, onboardingUrl: string): OnboardingReminderEmail {

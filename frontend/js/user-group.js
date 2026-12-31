@@ -3,8 +3,8 @@
 
   var API_BASE = '/api/admin';
 
-  var ADMIN_PAGE = 'administrator.html';
-  var GROUPS_PAGE = 'manage-users.html#groups';
+  var ADMIN_PAGE = 'administrator';
+  var GROUPS_PAGE = 'manage-users#groups';
 
   function parseJson(res) {
     return res.json().catch(function () { return {}; }).then(function (data) {

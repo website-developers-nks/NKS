@@ -14,7 +14,7 @@
   //                                     query: page, limit, category, action, outcome, q, from, to
   //                                     { entries: [...], page, limit, total, totalPages }
   var API_BASE = '/api/admin';
-  var ADMIN_PAGE = 'administrator.html';
+  var ADMIN_PAGE = 'administrator';
   var PAGE_SIZE = 50;
   var VIEW_PERMISSION = 'view_audit_logs';
 

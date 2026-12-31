@@ -121,7 +121,7 @@ Audit log actions: `onboarding.draft_created`, `onboarding.draft_updated`, `onbo
 
 AI apps can't pass files through MCP, so the AI asks you to upload them on a short-lived page:
 
-1. The AI calls `create_upload_link` and gives you a link like `<PUBLIC_BASE_URL>/mcp-upload.html#nksu_…`. The secret is after `#`, so it never reaches server logs or Referer headers.
+1. The AI calls `create_upload_link` and gives you a link like `<PUBLIC_BASE_URL>/mcp-upload#nksu_…`. The secret is after `#`, so it never reaches server logs or Referer headers.
 2. You open it and drop the files. The page shows "Uploading for <admin> via <app>", the purpose and the expiry. It does nothing else.
 3. The AI calls `list_upload_link_files` and passes the file ids to an email preview or a draft. The preview lists the attached file names and sizes.
 
@@ -158,7 +158,7 @@ Group emails that don't all go out within the request are sent by the scheduled-
 
 ## Connecting
 
-Copy the connector URL from **Connected AI apps** on the dashboard home page (`administrator.html`), or use `<PUBLIC_BASE_URL>/api/mcp`.
+Copy the connector URL from **Connected AI apps** on the dashboard home page (`/administrator`), or use `<PUBLIC_BASE_URL>/api/mcp`.
 
 When the app opens the sign-in page: sign in with your admin email and password, enter the emailed code, check the app name and "will be sent back to …" host, pick how long to **Keep connected for** (1 hour, 1 day, 7 days or 30 days; 1 day is preselected), then choose **Allow read-only**, **Allow read and actions** or **Deny**. If you are already signed in to the dashboard in that browser, you go straight to the consent step. Signing in here does not sign you out of the dashboard on other devices.
 
@@ -241,7 +241,7 @@ Where each value comes from (checked 2026-12-29):
 
 - **Node 22.12 or later.** `marked` (the Markdown converter for email bodies) is an ES module loaded with `require()`, which works without flags from Node 22.12. Vercel's default Node 22.x runtime meets this; do not pin an older version.
 - **Public clients only.** Clients register with `token_endpoint_auth_method: none` and must use PKCE with `S256`. No client secrets are issued.
-- **Routing.** `vercel.json` rewrites `/.well-known/(oauth-.*)` and `/api/(.*)` to the Express function. `mcp-authorize.html` and `mcp-upload.html` are served as static pages with `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'` and `Referrer-Policy: no-referrer`; the other pages keep their headers through a negative-lookahead rule.
+- **Routing.** `vercel.json` rewrites `/.well-known/(oauth-.*)` and `/api/(.*)` to the Express function. `/mcp-authorize` and `/mcp-upload` are served as static pages with `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'` and `Referrer-Policy: no-referrer`; the other pages keep their headers through a negative-lookahead rule.
 - **Rate-limit store** is in memory per Vercel instance; the daily and send caps are counted in Mongo so they hold across instances.
 - **Clients create registrations.** Claude registers a new client on each fresh connection. Registrations with no grant are deleted after 30 days.
 
@@ -257,10 +257,10 @@ Ship with `MCP_ENABLED=false`, then:
 
 These were not tested locally; check each on the first preview:
 
-- [ ] `curl -I <preview>/mcp-upload.html` shows the same three headers as `mcp-authorize.html` below, plus `X-Content-Type-Options: nosniff`.
+- [ ] `curl -I <preview>/mcp-upload` shows the same three headers as `/mcp-authorize` below, plus `X-Content-Type-Options: nosniff`.
 - [ ] An upload of a file just under 4.5 MB through an upload link succeeds and one just over it is refused with a clear message on the page.
-- [ ] `curl -I <preview>/mcp-authorize.html` shows `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'` and `Referrer-Policy: no-referrer`, and not the site-wide `SAMEORIGIN` header.
-- [ ] `curl -I <preview>/index.html` still shows `X-Frame-Options: SAMEORIGIN` and `Referrer-Policy: strict-origin-when-cross-origin` (Vercel accepted the negative-lookahead `source` in `vercel.json`).
+- [ ] `curl -I <preview>/mcp-authorize` shows `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'` and `Referrer-Policy: no-referrer`, and not the site-wide `SAMEORIGIN` header.
+- [ ] `curl -I <preview>/about` still shows `X-Frame-Options: SAMEORIGIN` and `Referrer-Policy: strict-origin-when-cross-origin` (Vercel accepted the negative-lookahead `source` in `vercel.json`).
 - [ ] `curl <preview>/.well-known/oauth-protected-resource/api/mcp` and `curl <preview>/.well-known/oauth-authorization-server` return JSON (through the rewrite, not the static 404 page), with `resource` = `<preview>/api/mcp`.
 - [ ] `curl -X POST <preview>/api/mcp` returns `401` with `WWW-Authenticate: Bearer resource_metadata="…", scope="admin.read admin.write"`.
 - [ ] The issuer in the authorization server metadata and the `authorization_servers` entry in the resource metadata are both `https://<host>/` (with a trailing slash, the same string). Check that Claude, ChatGPT and Claude Code all accept the trailing slash (sign-in completes).

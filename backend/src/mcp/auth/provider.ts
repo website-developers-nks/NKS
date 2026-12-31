@@ -57,7 +57,7 @@ export function isConnectionDuration(value: unknown): value is ConnectionDuratio
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(CONNECTION_DURATIONS, value);
 }
 
-const CONSENT_PAGE = '/mcp-authorize.html';
+const CONSENT_PAGE = '/mcp-authorize';
 
 function addSeconds(date: Date, seconds: number): Date {
   return new Date(date.getTime() + seconds * 1000);

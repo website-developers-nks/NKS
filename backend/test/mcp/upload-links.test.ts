@@ -183,7 +183,7 @@ test('create_upload_link returns a fragment URL, stores only the hash and audits
   const client = await connect(olgaGrant);
   await AuditLog.deleteMany({});
   const link = await newLink(client, 'Offer letter for Ada');
-  assert.match(link.url, /^https:\/\/admin\.example\.com\/mcp-upload\.html#nksu_[A-Za-z0-9_-]{43}$/);
+  assert.match(link.url, /^https:\/\/admin\.example\.com\/mcp-upload#nksu_[A-Za-z0-9_-]{43}$/);
   assert.equal(link.maxFiles, 10);
   assert.equal(link.maxBytes, 10 * 1024 * 1024);
   assert.match(link.expiresAt.ist, /IST$/);

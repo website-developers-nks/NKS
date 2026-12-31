@@ -466,7 +466,7 @@ test('the OAuth flow works end to end through the mounted endpoints', async () =
   const authorize = await fetch(authorizeUrl, { redirect: 'manual' });
   assert.equal(authorize.status, 302);
   const location = authorize.headers.get('location') ?? '';
-  assert.match(location, /^\/mcp-authorize\.html\?request=/);
+  assert.match(location, /^\/mcp-authorize\?request=/);
   const requestId = new URL(location, base).searchParams.get('request')!;
 
   const decision = await fetch(`${base}/api/mcp/oauth/decision`, {
