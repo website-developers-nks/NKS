@@ -54,6 +54,7 @@ Actions (need "Read and actions"):
 | `preview_email_to_user` → `send_email_to_user` | Email Users |
 | `preview_group_email` → `send_group_email` | Email Users |
 | `cancel_scheduled_email`, `enable_replies` | Email Users |
+| `preview_scheduled_email_update` → `update_scheduled_email` | Email Users |
 | `create_onboarding_draft`, `update_onboarding_draft`, `delete_onboarding_draft` | Manage Onboardings |
 | `create_upload_link`, `list_upload_link_files` | Manage Onboardings, Email Users |
 | `mark_notifications_read` | View Notifications |
@@ -88,6 +89,8 @@ Before a preview the AI asks you about optional items (CC, BCC, subtitle, schedu
 If the group changed after the preview (someone removed or added), the send refuses and names the people affected. Preview again.
 
 `cancel_scheduled_email` has no token (it stops a send rather than causing one), but the AI is told to ask you first.
+
+Changing an email that is scheduled and not sent yet is also two steps: `preview_scheduled_email_update` shows the email as it will go out after the change and returns a token, and `update_scheduled_email` saves the change only after you agree. It works on an email to one person (`emailId` with the person), a combined group email (`groupId` with `emailId`) or a batch of separate emails (`batchId`: every copy still waiting is changed and personalised again, keeping each person's own CC, files and thread). Only the fields the AI gives change; the recipients and the conversation it replies in stay the same, and the new time must be in the future. It runs the same checks as a new email (title, message, placeholders, CC/BCC, at most 10 files, new files only from an upload link in this connection; files already on the email can stay) and changes the email in place, so if you abandon the preview nothing is lost. An email that was sent, cancelled, failed or started sending in the meantime is not changed (`not_editable`). Saving does not count toward the 20 sends per hour. Each change is in the audit log as "Edited a scheduled email" (category Emails), without the email text.
 
 ## Onboarding drafts
 

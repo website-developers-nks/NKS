@@ -9,6 +9,7 @@ export enum AuditCategory {
   Config = 'config',
   Ai = 'ai',
   Recruitment = 'recruitment',
+  Email = 'email',
 }
 
 export enum AuditAction {
@@ -51,6 +52,8 @@ export enum AuditAction {
 
   CvDownloaded = 'cv.downloaded',
   CvStatusChanged = 'cv.status_changed',
+
+  ScheduledEmailUpdated = 'email.scheduled_updated',
 }
 
 export type AuditOutcome = 'success' | 'failure';

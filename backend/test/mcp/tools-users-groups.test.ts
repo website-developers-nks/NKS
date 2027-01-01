@@ -39,6 +39,8 @@ const EMAIL_WRITE_TOOLS = [
   'preview_group_email',
   'send_group_email',
   'cancel_scheduled_email',
+  'preview_scheduled_email_update',
+  'update_scheduled_email',
   'enable_replies',
   'create_upload_link',
   'list_upload_link_files',

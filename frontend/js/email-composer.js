@@ -142,9 +142,9 @@
           '</div>' +
         '</div>' +
         '<div class="form-group">' +
-          '<label for="se-schedule">Schedule for (optional)</label>' +
+          '<label for="se-schedule" id="se-schedule-label">Schedule for (optional)</label>' +
           '<input type="datetime-local" id="se-schedule" name="scheduledAt">' +
-          '<p class="markdown-hint">Leave blank to send immediately.</p>' +
+          '<p class="markdown-hint" id="se-schedule-hint">Leave blank to send immediately.</p>' +
         '</div>' +
         '<button type="submit" class="form-submit" id="admin-send-email-submit">Send Email</button>' +
         '<div class="form-status" id="admin-send-email-status" role="alert" aria-live="polite"></div>' +
@@ -416,6 +416,8 @@
     var conditionInsert = $('se-condition-insert');
     var placeholderHint = $('se-placeholder-hint');
     var scheduleInput = $('se-schedule');
+    var scheduleLabel = $('se-schedule-label');
+    var scheduleHint = $('se-schedule-hint');
     var templateSelect = $('se-template');
     var seTabs = Array.prototype.slice.call(modal.querySelectorAll('[data-se-tab]'));
     var sePanels = Array.prototype.slice.call(modal.querySelectorAll('[data-se-panel]'));
@@ -633,7 +635,7 @@
     function syncThreadField() {
       var threaded = current && current.kind === 'single' && modeSelect.value === 'thread';
       threadWrap.hidden = !threaded;
-      if (threaded) loadThreads(current.users[0]);
+      return threaded ? loadThreads(current.users[0]) : Promise.resolve();
     }
 
     modeSelect.addEventListener('change', syncThreadField);
@@ -1062,7 +1064,7 @@
 
       function removeItem(item) {
         items = items.filter(function (other) { return other !== item; });
-        if (item.id) {
+        if (item.id && !item.kept) {
           fetch(API_BASE + '/attachments/' + encodeURIComponent(item.id), {
             method: 'DELETE',
             credentials: 'include',
@@ -1106,7 +1108,11 @@
         count: function () { return items.length; },
         uploading: function () { return items.some(function (item) { return item.uploading; }); },
         failed: function () { return items.some(function (item) { return item.error; }); },
-        reset: function () { items = []; render(); }
+        reset: function () { items = []; render(); },
+        keep: function (files) {
+          items = (files || []).map(function (file) { return { id: file.id, name: file.name, size: file.sizeBytes, kept: true }; });
+          render();
+        }
       };
     }
 
@@ -1205,8 +1211,11 @@
         replyTo: config.replyTo || null,
         fields: (config.fields || []).slice(),
         groupFields: !!config.fields,
-        onSent: config.onSent
+        onSent: config.onSent,
+        edit: config.edit || null,
+        method: config.method || 'POST'
       };
+      var edit = current.edit;
       var kind = current.kind;
 
       form.reset();
@@ -1214,7 +1223,7 @@
       hideTemplateSaveRow();
       placeholderTarget = seContent;
 
-      headingEl.textContent = config.heading || 'Send Email';
+      headingEl.textContent = config.heading || (edit ? 'Edit scheduled email' : 'Send Email');
       seModeWrap.hidden = kind !== 'single';
       addressingWrap.hidden = kind !== 'combined';
       copyHint.hidden = kind !== 'separate';
@@ -1238,6 +1247,11 @@
           ? 'Replying to "' + readableTemplate(current.replyTo.title, current.fields) + '". Each person\'s email arrives in the same conversation as the one they received.'
           : 'Replying to "' + readableTemplate(current.replyTo.title, current.fields) + '". It arrives in the same conversation.')
         : '';
+      if (edit && edit.replyTo && kind !== 'single') {
+        replyBanner.hidden = false;
+        replyBanner.textContent = 'This email is a reply' + (edit.replyTo.subject ? ' to "' + edit.replyTo.subject + '"' : '') +
+          ' and stays in that conversation.';
+      }
       placeholderWrap.hidden = kind === 'combined';
       renderFieldControls();
       sePreviewAsWrap.hidden = !(kind === 'separate' && current.users.length > 1);
@@ -1250,13 +1264,16 @@
       });
 
       selectTab('editor');
-      syncThreadField();
+      if (edit) fillForEdit(edit);
+      else syncThreadField();
       loadTemplates();
 
       recipientEl.textContent = describe(config);
-      submitBtn.textContent = kind === 'separate'
+      submitBtn.textContent = edit ? 'Save changes' : kind === 'separate'
         ? 'Send to ' + current.users.length + ' ' + (current.users.length === 1 ? 'person' : 'people')
         : kind === 'combined' ? 'Send one email to ' + current.users.length + ' people' : 'Send Email';
+      scheduleLabel.textContent = edit ? 'Schedule for' : 'Schedule for (optional)';
+      scheduleHint.textContent = edit ? 'A scheduled email needs a time in the future.' : 'Leave blank to send immediately.';
 
       var now = new Date();
       var pad = function (n) { return String(n).padStart(2, '0'); };
@@ -1265,6 +1282,46 @@
 
       deps.showModal('admin-send-email-modal');
       seTitle.focus();
+    }
+
+    function localDateTime(value) {
+      var date = new Date(value);
+      if (Number.isNaN(date.getTime())) return '';
+      var pad = function (n) { return String(n).padStart(2, '0'); };
+      return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) +
+        'T' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+    }
+
+    function fillForEdit(edit) {
+      seTitle.value = edit.title || '';
+      seSubtitle.value = edit.subtitle || '';
+      seContent.value = edit.contentMarkdown || '';
+      $('se-cc').value = (edit.cc || []).join(', ');
+      $('se-bcc').value = (edit.bcc || []).join(', ');
+      if (edit.addressing) addressingSelect.value = edit.addressing;
+      scheduleInput.value = localDateTime(edit.scheduledAt);
+      commonFiles.keep(edit.attachments);
+      if (current.kind !== 'single') {
+        syncThreadField();
+        return;
+      }
+      modeSelect.value = edit.replyTo ? 'thread' : 'separate';
+      var threadValue = edit.replyTo ? edit.replyTo.kind + ':' + edit.replyTo.id : '';
+      var editing = current;
+      syncThreadField().then(function () {
+        if (current !== editing || !threadValue) return;
+        var exists = Array.prototype.some.call(threadSelect.options, function (opt) { return opt.value === threadValue; });
+        if (exists) threadSelect.value = threadValue;
+      });
+    }
+
+    function editedMessage(data) {
+      var message = 'Scheduled email updated.';
+      if (data && data.notUpdated) {
+        message += ' ' + data.notUpdated + (data.notUpdated === 1 ? ' was' : ' were') +
+          ' already being sent and kept the earlier version.';
+      }
+      return message;
     }
 
     function successMessage(kind, data) {
@@ -1365,6 +1422,11 @@
         return;
       }
 
+      if (current.edit && !scheduleValue) {
+        deps.setFormStatus(statusEl, 'Choose when to send it. A scheduled email needs a time in the future.', 'error');
+        return;
+      }
+
       var scheduledAt;
       if (scheduleValue) {
         var when = new Date(scheduleValue);
@@ -1418,10 +1480,10 @@
 
       var originalText = submitBtn.textContent;
       submitBtn.disabled = true;
-      submitBtn.textContent = scheduledAt ? 'Scheduling…' : 'Sending…';
+      submitBtn.textContent = sending.edit ? 'Saving…' : scheduledAt ? 'Scheduling…' : 'Sending…';
 
       fetch(url, {
-        method: 'POST',
+        method: sending.method,
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -1429,6 +1491,22 @@
         .then(deps.parseJson)
         .then(function (result) {
           if (deps.handleApiFailure(result)) return;
+
+          if (sending.edit && result.status === 200 && result.data) {
+            form.reset();
+            selectTab('editor');
+            deps.closeModal();
+            deps.showToast(editedMessage(result.data), 'success');
+            if (sending.onSent) sending.onSent(result.data);
+            return;
+          }
+
+          if (sending.edit && result.status === 409 && result.data && result.data.reason === 'not_editable') {
+            deps.closeModal();
+            deps.showToast(result.data.error || 'This email can no longer be edited.', 'error');
+            if (sending.onSent) sending.onSent(null);
+            return;
+          }
 
           if (result.status === 201 && result.data) {
             form.reset();
@@ -1440,11 +1518,14 @@
             return;
           }
 
-          deps.setFormStatus(statusEl, (result.data && result.data.error) || 'Could not send the email.', 'error');
+          deps.setFormStatus(statusEl, (result.data && result.data.error) ||
+            (sending.edit ? 'Could not save the changes.' : 'Could not send the email.'), 'error');
         })
         .catch(function (err) {
           console.error('[email-composer] send failed:', err);
-          deps.setFormStatus(statusEl, 'Something went wrong while sending. Please try again.', 'error');
+          deps.setFormStatus(statusEl, sending.edit
+            ? 'Something went wrong while saving. Please try again.'
+            : 'Something went wrong while sending. Please try again.', 'error');
         })
         .finally(function () {
           submitBtn.disabled = false;

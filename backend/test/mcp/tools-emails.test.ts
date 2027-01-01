@@ -21,6 +21,7 @@ import { McpUsage } from '../../src/db/models/mcp-usage.model';
 import { McpConfirmation } from '../../src/db/models/mcp-confirmation.model';
 import { RateLimitHit } from '../../src/db/models/rate-limit-hit.model';
 import { AuditLog, AuditAction } from '../../src/db/models/audit-log.model';
+import { AdminAttachment } from '../../src/db/models/admin-attachment.model';
 import { getMcpConfig } from '../../src/mcp/config';
 import { issueTokens } from '../../src/mcp/auth/provider';
 import { setMcpLogger } from '../../src/mcp/log';
@@ -47,6 +48,8 @@ const EMAIL_TOOLS = [
   'preview_group_email',
   'send_group_email',
   'cancel_scheduled_email',
+  'preview_scheduled_email_update',
+  'update_scheduled_email',
   'enable_replies',
 ];
 
@@ -837,4 +840,121 @@ test('prompts follow the caller\'s tools', async () => {
   const readOnly = await connect(emmaGrant, ['admin.read']);
   const readable = await readOnly.listPrompts().then((r) => r.prompts.map((p) => p.name)).catch(() => []);
   assert.deepEqual(readable, []);
+});
+
+test('a scheduled email can be changed through a preview and a confirmation, with only the given fields changing', async () => {
+  await RateLimitHit.deleteMany({});
+  await McpUsage.deleteMany({});
+  const client = await connect(emmaGrant);
+  const tools = new Map((await client.listTools()).tools.map((tool) => [tool.name, tool]));
+  assert.equal(tools.get('update_scheduled_email')?.annotations?.destructiveHint, true);
+  assert.match(String(tools.get('preview_scheduled_email_update')?.description), /not_editable/);
+  const readOnly = await connect(emmaGrant, ['admin.read']);
+  assert.ok(!(await readOnly.listTools()).tools.some((tool) => tool.name === 'preview_scheduled_email_update'));
+
+  const when = new Date(Date.now() + 4 * HOUR);
+  when.setUTCSeconds(0, 0);
+  const preview = await ok(client, 'preview_email_to_user', {
+    userId: String(bob._id),
+    title: 'Planning {{firstName}}',
+    body: 'Original plan',
+    cc: ['lead@x.com'],
+    sendAt: when.toISOString(),
+  });
+  const sent = await ok(client, 'send_email_to_user', { confirmationToken: preview.confirmationToken });
+  assert.equal(sent.status, 'scheduled');
+
+  const moved = new Date(Date.now() + 6 * HOUR);
+  moved.setUTCSeconds(0, 0);
+  const changes = await ok(client, 'preview_scheduled_email_update', {
+    emailId: sent.emailId,
+    email: 'bob@x.com',
+    body: 'New plan for **{{firstName}}**',
+    sendAt: moved.toISOString(),
+  });
+  assert.equal(changes.kind, 'user');
+  assert.equal(changes.emailId, sent.emailId);
+  assert.equal(changes.preview.subject, 'Planning Bob');
+  assert.ok(changes.preview.html.includes('<strong>Bob</strong>'));
+  assert.deepEqual(changes.recipients.cc, ['lead@x.com']);
+  assert.equal(changes.schedule.ist, formatIST(moved));
+  assert.equal((await ScheduledEmail.findById(sent.emailId).lean())?.contentMarkdown, 'Original plan');
+
+  await AuditLog.deleteMany({ action: AuditAction.ScheduledEmailUpdated });
+  const saved = await ok(client, 'update_scheduled_email', { confirmationToken: changes.confirmationToken });
+  assert.equal(saved.updated, 1);
+  assert.equal(saved.scheduledAt.ist, formatIST(moved));
+  const record = await ScheduledEmail.findById(sent.emailId).lean();
+  assert.equal(record?.status, ScheduledEmailStatus.Pending);
+  assert.equal(record?.title, 'Planning Bob');
+  assert.equal(record?.contentMarkdown, 'New plan for **Bob**');
+  assert.deepEqual(record?.cc, ['lead@x.com']);
+  assert.equal(record?.scheduledAt.toISOString(), moved.toISOString());
+  assert.equal(await quotaCount(emma), 1);
+
+  const audit = await AuditLog.find({ action: AuditAction.ScheduledEmailUpdated }).lean();
+  assert.equal(audit.length, 1);
+  assert.equal(audit[0].meta?.via, 'ai');
+  assert.ok(!JSON.stringify(audit[0]).includes('New plan'), JSON.stringify(audit[0]));
+
+  const retry = await ok(client, 'update_scheduled_email', { confirmationToken: changes.confirmationToken });
+  assert.deepEqual(retry, saved);
+  assert.equal(await AuditLog.countDocuments({ action: AuditAction.ScheduledEmailUpdated }), 1);
+
+  const wrongAddressing = await call(client, 'preview_scheduled_email_update', { emailId: sent.emailId, userId: String(bob._id), addressing: 'bcc' });
+  assert.equal(reasonOf(wrongAddressing), 'invalid_input');
+
+  const foreign = await AdminAttachment.create({ uploadedBy: emma._id, originalName: 'dash.pdf', mimeType: 'application/pdf', sizeBytes: 10, path: 'x/dash.pdf' });
+  const notAllowed = await call(client, 'preview_scheduled_email_update', {
+    emailId: sent.emailId,
+    userId: String(bob._id),
+    attachmentIds: [String(foreign._id)],
+  });
+  assert.equal(reasonOf(notAllowed), 'attachment_not_allowed');
+
+  const past = await call(client, 'preview_scheduled_email_update', {
+    emailId: sent.emailId,
+    userId: String(bob._id),
+    sendAt: new Date(Date.now() - HOUR).toISOString(),
+  });
+  assert.equal(past.isError, true);
+
+  const late = await ok(client, 'preview_scheduled_email_update', { emailId: sent.emailId, userId: String(bob._id), title: 'Too late' });
+  await ScheduledEmail.updateOne({ _id: sent.emailId }, { $set: { lockedUntil: new Date(Date.now() + 60_000) } });
+  const refused = await call(client, 'update_scheduled_email', { confirmationToken: late.confirmationToken });
+  assert.equal(refused.isError, true);
+  assert.equal(reasonOf(refused), 'not_editable');
+  assert.equal((await ScheduledEmail.findById(sent.emailId).lean())?.title, 'Planning Bob');
+
+  await ScheduledEmail.updateOne({ _id: sent.emailId }, { $set: { status: ScheduledEmailStatus.Sent }, $unset: { lockedUntil: 1 } });
+  const afterSend = await call(client, 'preview_scheduled_email_update', { emailId: sent.emailId, userId: String(bob._id), title: 'Later' });
+  assert.equal(reasonOf(afterSend), 'not_editable');
+});
+
+test('a scheduled batch is changed for everyone still waiting and stays personalised', async () => {
+  await RateLimitHit.deleteMany({});
+  await McpUsage.deleteMany({});
+  const group = await makeGroup('Edit batch', [ada, cat]);
+  const client = await connect(emmaGrant);
+  const when = new Date(Date.now() + 5 * HOUR);
+  when.setUTCSeconds(0, 0);
+  const preview = await ok(client, 'preview_group_email', {
+    groupId: String(group._id),
+    mode: 'separate',
+    title: 'Hi {{firstName}}',
+    body: 'Old text',
+    sendAt: when.toISOString(),
+  });
+  const sent = await ok(client, 'send_group_email', { confirmationToken: preview.confirmationToken });
+
+  const changes = await ok(client, 'preview_scheduled_email_update', { batchId: sent.batchId, body: 'New text for {{firstName}}' });
+  assert.equal(changes.kind, 'batch');
+  assert.equal(changes.recipientCount, 2);
+  assert.equal(changes.schedule.iso, when.toISOString());
+  const saved = await ok(client, 'update_scheduled_email', { confirmationToken: changes.confirmationToken });
+  assert.equal(saved.updated, 2);
+  assert.equal(saved.batchId, sent.batchId);
+  const copies = await ScheduledEmail.find({ batchId: sent.batchId }).lean();
+  assert.deepEqual(copies.map((copy) => copy.contentMarkdown).sort(), ['New text for Ada', 'New text for Cat']);
+  assert.deepEqual(copies.map((copy) => copy.title).sort(), ['Hi Ada', 'Hi Cat']);
 });

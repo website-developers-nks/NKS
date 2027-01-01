@@ -15,12 +15,20 @@ export enum CombinedAddressing {
 
 export type ScheduledEmailCreatedVia = 'dashboard' | 'ai';
 
+export interface IBatchTemplate {
+  subtitle?: string;
+  contentMarkdown?: string;
+  cc?: string[];
+  attachments?: Types.ObjectId[];
+}
+
 export interface IScheduledEmail extends Document {
   user?: Types.ObjectId | IUser;
   recipients?: Array<Types.ObjectId | IUser>;
   addressing?: CombinedAddressing;
   userGroup?: Types.ObjectId;
   batchTitle?: string;
+  batchTemplate?: IBatchTemplate;
   messageId?: string;
   attachments?: Types.ObjectId[];
   replyTo?: Types.ObjectId;
@@ -57,6 +65,18 @@ const ScheduledEmailSchema = new Schema<IScheduledEmail>(
     addressing: { type: String, enum: Object.values(CombinedAddressing) },
     userGroup: { type: Schema.Types.ObjectId, ref: 'UserGroup', index: true },
     batchTitle: { type: String, trim: true },
+    batchTemplate: {
+      type: new Schema<IBatchTemplate>(
+        {
+          subtitle: { type: String },
+          contentMarkdown: { type: String },
+          cc: { type: [String], default: undefined },
+          attachments: { type: [{ type: Schema.Types.ObjectId, ref: 'AdminAttachment' }], default: undefined },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     messageId: { type: String },
     attachments: { type: [{ type: Schema.Types.ObjectId, ref: 'AdminAttachment' }], default: undefined },
     replyTo: { type: Schema.Types.ObjectId, ref: 'ScheduledEmail' },

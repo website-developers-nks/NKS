@@ -77,6 +77,7 @@ let grant: IMcpGrant;
 let auth: IOnboardingAuth;
 let groupId: string;
 let samEmailId: string;
+let samScheduledId: string;
 const issued: string[] = [];
 const logLines: string[] = [];
 const checked = new Set<string>();
@@ -332,6 +333,17 @@ before(async () => {
   });
   samEmailId = String(sent._id);
 
+  const scheduled = await ScheduledEmail.create({
+    user: sam._id,
+    title: 'Desk setup',
+    contentHtml: '<p>Your desk is ready.</p>',
+    contentMarkdown: 'Your desk is ready.',
+    status: ScheduledEmailStatus.Pending,
+    scheduledAt: new Date(Date.now() + DAY),
+    createdBy: pia._id,
+  });
+  samScheduledId = String(scheduled._id);
+
   grant = await McpGrant.create({ admin: pia._id, clientId: 'client-pia', clientName: 'Claude', scopes: ['admin.read', 'admin.write'] });
 });
 
@@ -441,9 +453,15 @@ test('no read or preview tool returns answers, document names, keys, OTPs or pas
     body: 'Team note',
   });
 
+  await call(client, 'preview_scheduled_email_update', {
+    emailId: samScheduledId,
+    userId: String(sam._id),
+    title: 'Desk setup moved',
+  });
+
   for (const name of [...readTools, ...previewTools]) assert.ok(checked.has(name), `${name} was not exercised`);
   assert.ok(readTools.length >= 13, `expected every read tool, got ${readTools.join(', ')}`);
-  assert.deepEqual(previewTools, ['preview_email_to_user', 'preview_group_email']);
+  assert.deepEqual(previewTools, ['preview_email_to_user', 'preview_group_email', 'preview_scheduled_email_update']);
 
   const prompts = (await client.listPrompts()).prompts;
   for (const prompt of prompts) {
