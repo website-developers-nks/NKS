@@ -72,14 +72,23 @@ import {
   cancelBatch,
   cancelForGroup,
   cancelForUser,
+  executeBatchUpdate,
   executeGroupEmail,
+  executeGroupEmailUpdate,
   executeUserEmail,
+  executeUserEmailUpdate,
+  getEditableBatch,
+  getEditableGroupEmail,
+  getEditableUserEmail,
   getEmailForUser,
   listEmailsForGroup,
   listEmailsForUser,
   parseCompose,
+  prepareBatchUpdate,
   prepareGroupEmail,
+  prepareGroupEmailUpdate,
   prepareUserEmail,
+  prepareUserEmailUpdate,
   recoverForGroup,
   sendSeparately,
   threadsForUser,
@@ -1510,6 +1519,65 @@ router.post(
   },
 );
 
+type EmailEditBody = {
+  title?: string;
+  subtitle?: string;
+  content?: string;
+  contentMarkdown?: string;
+  cc?: string | string[];
+  bcc?: string | string[];
+  scheduledAt?: string;
+  attachmentIds?: unknown;
+  onboardingId?: string;
+  replyToEmailId?: string;
+  addressing?: string;
+};
+
+router.get(
+  '/users/:id/emails/:emailId/edit',
+  requireAdminAuth,
+  requirePermission(Permission.EmailUsers),
+  async (req: Request, res: Response) => {
+    try {
+      const actor = await actorFromRequest(req);
+      const { id, emailId } = req.params as { id: string; emailId: string };
+      sendServiceResult(res, 200, await getEditableUserEmail(actor, id, emailId));
+    } catch (err) {
+      handleServiceError(res, err, 'admin/users/:id/emails/:emailId/edit', 'Failed to load the email.');
+    }
+  },
+);
+
+router.patch(
+  '/users/:id/emails/:emailId',
+  requireAdminAuth,
+  requirePermission(Permission.EmailUsers),
+  async (req: Request, res: Response) => {
+    try {
+      const actor = await actorFromRequest(req);
+      const { id, emailId } = req.params as { id: string; emailId: string };
+      const body = (req.body ?? {}) as EmailEditBody;
+      const prepared = await prepareUserEmailUpdate(actor, {
+        userId: id,
+        emailId,
+        title: body.title,
+        subtitle: body.subtitle,
+        content: body.content,
+        contentMarkdown: body.contentMarkdown,
+        cc: body.cc,
+        bcc: body.bcc,
+        scheduledAt: body.scheduledAt,
+        onboardingId: body.onboardingId,
+        replyToEmailId: body.replyToEmailId,
+        attachmentIds: body.attachmentIds,
+      });
+      sendServiceResult(res, 200, await executeUserEmailUpdate(actor, prepared));
+    } catch (err) {
+      handleServiceError(res, err, 'admin/users/:id/emails/:emailId update', 'Failed to update the email.');
+    }
+  },
+);
+
 router.get(
   '/users/:id/threads',
   requireAdminAuth,
@@ -1636,6 +1704,48 @@ router.post(
       sendServiceResult(res, 200, await cancelBatch(actor, batchId));
     } catch (err) {
       handleServiceError(res, err, 'admin/email-batches/:batchId/cancel', 'Failed to cancel the group email.');
+    }
+  },
+);
+
+router.get(
+  '/email-batches/:batchId/edit',
+  requireAdminAuth,
+  requirePermission(Permission.EmailUsers),
+  async (req: Request, res: Response) => {
+    try {
+      const actor = await actorFromRequest(req);
+      const { batchId } = req.params as { batchId: string };
+      sendServiceResult(res, 200, await getEditableBatch(actor, batchId));
+    } catch (err) {
+      handleServiceError(res, err, 'admin/email-batches/:batchId/edit', 'Failed to load the group email.');
+    }
+  },
+);
+
+router.patch(
+  '/email-batches/:batchId',
+  requireAdminAuth,
+  requirePermission(Permission.EmailUsers),
+  async (req: Request, res: Response) => {
+    try {
+      const actor = await actorFromRequest(req);
+      const { batchId } = req.params as { batchId: string };
+      const body = (req.body ?? {}) as EmailEditBody;
+      const prepared = await prepareBatchUpdate(actor, {
+        batchId,
+        title: body.title,
+        subtitle: body.subtitle,
+        content: body.content,
+        contentMarkdown: body.contentMarkdown,
+        cc: body.cc,
+        bcc: body.bcc,
+        scheduledAt: body.scheduledAt,
+        attachmentIds: body.attachmentIds,
+      });
+      sendServiceResult(res, 200, await executeBatchUpdate(actor, prepared));
+    } catch (err) {
+      handleServiceError(res, err, 'admin/email-batches/:batchId update', 'Failed to update the group email.');
     }
   },
 );
@@ -1928,6 +2038,50 @@ router.post(
       sendServiceResult(res, 200, await cancelForGroup(actor, id, emailId));
     } catch (err) {
       handleServiceError(res, err, 'admin/user-groups/:id/emails/:emailId/cancel', 'Failed to cancel the email.');
+    }
+  },
+);
+
+router.get(
+  '/user-groups/:id/emails/:emailId/edit',
+  requireAdminAuth,
+  requirePermission(Permission.EmailUsers),
+  async (req: Request, res: Response) => {
+    try {
+      const actor = await actorFromRequest(req);
+      const { id, emailId } = req.params as { id: string; emailId: string };
+      sendServiceResult(res, 200, await getEditableGroupEmail(actor, id, emailId));
+    } catch (err) {
+      handleServiceError(res, err, 'admin/user-groups/:id/emails/:emailId/edit', 'Failed to load the email.');
+    }
+  },
+);
+
+router.patch(
+  '/user-groups/:id/emails/:emailId',
+  requireAdminAuth,
+  requirePermission(Permission.EmailUsers),
+  async (req: Request, res: Response) => {
+    try {
+      const actor = await actorFromRequest(req);
+      const { id, emailId } = req.params as { id: string; emailId: string };
+      const body = (req.body ?? {}) as EmailEditBody;
+      const prepared = await prepareGroupEmailUpdate(actor, {
+        groupId: id,
+        emailId,
+        addressing: body.addressing,
+        title: body.title,
+        subtitle: body.subtitle,
+        content: body.content,
+        contentMarkdown: body.contentMarkdown,
+        cc: body.cc,
+        bcc: body.bcc,
+        scheduledAt: body.scheduledAt,
+        attachmentIds: body.attachmentIds,
+      });
+      sendServiceResult(res, 200, await executeGroupEmailUpdate(actor, prepared));
+    } catch (err) {
+      handleServiceError(res, err, 'admin/user-groups/:id/emails/:emailId update', 'Failed to update the email.');
     }
   },
 );

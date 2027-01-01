@@ -563,6 +563,74 @@
         });
     }
 
+    function openEmailEditor(path, btn, open) {
+      var originalText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = 'Opening…';
+
+      fetch(API_BASE + path + '/edit', {
+        method: 'GET',
+        credentials: 'include',
+        headers: { 'Accept': 'application/json' }
+      })
+        .then(parseJson)
+        .then(function (result) {
+          btn.disabled = false;
+          btn.textContent = originalText;
+          if (handleApiFailure(result)) return;
+
+          if (result.status === 200 && result.data) {
+            open(result.data);
+            return;
+          }
+
+          showToast((result.data && result.data.error) || 'Could not open that email.', 'error');
+          if (result.status === 409 || result.status === 404) loadUserEmails(emailsRecipient);
+        })
+        .catch(function (err) {
+          console.error('[manage-users] open email editor failed:', err);
+          showToast('Could not open that email.', 'error');
+          btn.disabled = false;
+          btn.textContent = originalText;
+        });
+    }
+
+    function editScheduledEmail(email, btn) {
+      var recipient = emailsRecipient;
+      var path = '/users/' + encodeURIComponent(recipient.id) + '/emails/' + encodeURIComponent(email.id);
+      openEmailEditor(path, btn, function (data) {
+        composer.open({
+          kind: 'single',
+          users: [recipient],
+          edit: data,
+          method: 'PATCH',
+          url: API_BASE + path,
+          description: email.batchId
+            ? 'Only the copy for ' + window.NKSEmailComposer.userLabel(recipient) + ' changes. To change it for everyone, open the email and use "Edit for everyone still scheduled".'
+            : undefined,
+          onSent: function () { openUserEmails(recipient); }
+        });
+      });
+    }
+
+    function editEmailBatch(batchId, btn) {
+      var recipient = emailsRecipient;
+      var path = '/email-batches/' + encodeURIComponent(batchId);
+      openEmailEditor(path, btn, function (data) {
+        composer.open({
+          kind: 'separate',
+          users: data.people,
+          fields: data.groupId ? data.fields : undefined,
+          edit: data,
+          method: 'PATCH',
+          url: API_BASE + path,
+          description: 'Changes go to the ' + data.pending + (data.pending === 1 ? ' person' : ' people') +
+            ' this email has not been sent to yet. Their own CC, files and conversation stay as they are.',
+          onSent: function () { openUserEmails(recipient); }
+        });
+      });
+    }
+
     function cancelEmailBatch(batchId, btn) {
       var originalText = btn.textContent;
       btn.disabled = true;
@@ -648,6 +716,16 @@
       actions.className = 'onboarding-row-actions';
 
       if (email.status === 'pending' && !email.combined) {
+        var editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'onboarding-row-btn';
+        editBtn.textContent = 'Edit';
+        editBtn.addEventListener('click', function (event) {
+          event.stopPropagation();
+          editScheduledEmail(email, editBtn);
+        });
+        actions.appendChild(editBtn);
+
         var cancelBtn = document.createElement('button');
         cancelBtn.type = 'button';
         cancelBtn.className = 'onboarding-row-btn is-danger';
@@ -765,6 +843,12 @@
       if (email.batch && email.batch.pending) {
         var batchActions = document.createElement('div');
         batchActions.className = 'email-batch-actions';
+        var batchEditBtn = document.createElement('button');
+        batchEditBtn.type = 'button';
+        batchEditBtn.className = 'onboarding-row-btn';
+        batchEditBtn.textContent = 'Edit for everyone still scheduled (' + email.batch.pending + ')';
+        batchEditBtn.addEventListener('click', function () { editEmailBatch(email.batch.id, batchEditBtn); });
+        batchActions.appendChild(batchEditBtn);
         var batchCancelBtn = document.createElement('button');
         batchCancelBtn.type = 'button';
         batchCancelBtn.className = 'onboarding-row-btn is-danger';

@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import {
   ScheduledEmail,
   IScheduledEmail,
+  IBatchTemplate,
   ScheduledEmailStatus,
   CombinedAddressing,
   ScheduledEmailCreatedVia,
@@ -217,6 +218,7 @@ export interface CreateScheduledEmailInput {
   addressing?: CombinedAddressing;
   userGroup?: Types.ObjectId;
   batchTitle?: string;
+  batchTemplate?: IBatchTemplate;
   title: string;
   subject?: string;
   subtitle?: string;
@@ -243,6 +245,7 @@ function toDocument(input: CreateScheduledEmailInput) {
     addressing: input.addressing,
     userGroup: input.userGroup,
     batchTitle: input.batchTitle,
+    batchTemplate: input.batchTemplate,
     title: input.title,
     subject: input.subject,
     subtitle: input.subtitle,

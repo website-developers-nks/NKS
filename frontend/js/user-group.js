@@ -915,6 +915,46 @@
         });
     }
 
+    function editGroupEmail(email, btn) {
+      var separate = email.kind === 'separate';
+      var path = separate
+        ? '/email-batches/' + encodeURIComponent(email.id)
+        : '/user-groups/' + encodeURIComponent(group.id) + '/emails/' + encodeURIComponent(email.id);
+
+      btn.disabled = true;
+      btn.textContent = 'Opening…';
+      request('GET', path + '/edit')
+        .then(function (result) {
+          btn.disabled = false;
+          btn.textContent = 'Edit';
+          if (handleApiFailure(result)) return;
+          if (result.status !== 200 || !result.data) {
+            showToast((result.data && result.data.error) || 'Could not open that email.', 'error');
+            loadEmails();
+            return;
+          }
+          var data = result.data;
+          composer.open({
+            kind: separate ? 'separate' : 'combined',
+            users: data.people,
+            fields: separate ? data.fields : [],
+            edit: data,
+            method: 'PATCH',
+            url: API_BASE + path,
+            description: separate
+              ? 'Changes go to the ' + people(data.pending) + ' this email has not been sent to yet. Their own CC, files and conversation stay as they are.'
+              : 'One email to ' + people(data.recipients) + ' of "' + group.name + '". The recipients stay the same.',
+            onSent: function () { if (panelShown('emails')) loadEmails(); }
+          });
+        })
+        .catch(function (err) {
+          console.error('[user-group] open email editor failed:', err);
+          showToast('Could not open that email.', 'error');
+          btn.disabled = false;
+          btn.textContent = 'Edit';
+        });
+    }
+
     function enableReplies(email, btn) {
       btn.disabled = true;
       btn.textContent = 'Checking Sent mail…';
@@ -1011,6 +1051,13 @@
         actions.appendChild(reply);
       }
       if (email.pending && can('email_users')) {
+        var edit = document.createElement('button');
+        edit.type = 'button';
+        edit.className = 'onboarding-row-btn';
+        edit.textContent = 'Edit';
+        edit.setAttribute('aria-label', 'Edit ' + email.title);
+        edit.addEventListener('click', function () { editGroupEmail(email, edit); });
+        actions.appendChild(edit);
         var cancel = document.createElement('button');
         cancel.type = 'button';
         cancel.className = 'onboarding-row-btn is-danger';

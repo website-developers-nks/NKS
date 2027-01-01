@@ -5,6 +5,7 @@ import { OnboardingAuth, IOnboardingAuth, Company } from '../../db/models/onboar
 import { Permission } from '../../db/models/permission-group.model';
 import {
   ScheduledEmail,
+  IScheduledEmail,
   ScheduledEmailStatus,
   CombinedAddressing,
   ScheduledEmailCreatedVia,
@@ -23,6 +24,9 @@ import {
 } from '../scheduled-email.service';
 import { recoverMessageIds, sentMailboxAccount, MailboxAccessError, RecoveryResult } from '../email-recovery.service';
 import { findOwnedAttachmentIds, MAX_ADMIN_ATTACHMENTS_PER_EMAIL } from '../admin-attachment.service';
+import { AdminAttachment } from '../../db/models/admin-attachment.model';
+import { AuditAction } from '../../db/models/audit-log.model';
+import { adminActor, recordAudit } from '../audit-log.service';
 import {
   EMAIL_PLACEHOLDERS,
   PlaceholderValues,
@@ -226,7 +230,35 @@ export interface UserEmailResult {
   error?: string;
 }
 
-export async function prepareUserEmail(actor: AdminActor, input: UserEmailInput): Promise<PreparedUserEmail> {
+const ATTACHMENTS_NOT_FOUND = 'One or more attachments could not be found. Please re-attach and try again.';
+
+async function attachmentIdsFor(
+  raw: unknown,
+  adminId: Types.ObjectId,
+  onEmail: Array<Types.ObjectId | string> = [],
+): Promise<Types.ObjectId[]> {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw new ServiceError(400, ATTACHMENTS_NOT_FOUND);
+  const unique = [...new Set(raw.map(String))];
+  if (unique.some((id) => !Types.ObjectId.isValid(id))) throw new ServiceError(400, ATTACHMENTS_NOT_FOUND);
+  const existing = new Set(onEmail.map(String));
+  const kept = unique.filter((id) => existing.has(id));
+  const added = await findOwnedAttachmentIds(unique.filter((id) => !existing.has(id)), adminId);
+  if (!added) throw new ServiceError(400, ATTACHMENTS_NOT_FOUND);
+  if (kept.length && (await AdminAttachment.countDocuments({ _id: { $in: kept } })) !== kept.length) {
+    throw new ServiceError(400, ATTACHMENTS_NOT_FOUND);
+  }
+  if (unique.length > MAX_ADMIN_ATTACHMENTS_PER_EMAIL) {
+    throw new ServiceError(400, `Attach at most ${MAX_ADMIN_ATTACHMENTS_PER_EMAIL} files.`);
+  }
+  return unique.map((id) => new Types.ObjectId(id));
+}
+
+export async function prepareUserEmail(
+  actor: AdminActor,
+  input: UserEmailInput,
+  options: { attachmentsOnEmail?: Types.ObjectId[] } = {},
+): Promise<PreparedUserEmail> {
   assertPermission(actor, Permission.EmailUsers);
   const { userId: id, title, subtitle, cc, bcc, onboardingId, replyToEmailId, attachmentIds } = input;
 
@@ -249,13 +281,7 @@ export async function prepareUserEmail(actor: AdminActor, input: UserEmailInput)
     throw new ServiceError(400, 'Reply in either an onboarding thread or an earlier email, not both.');
   }
 
-  const attachments = await findOwnedAttachmentIds(attachmentIds, actor.admin._id as Types.ObjectId);
-  if (!attachments) {
-    throw new ServiceError(400, 'One or more attachments could not be found. Please re-attach and try again.');
-  }
-  if (attachments.length > MAX_ADMIN_ATTACHMENTS_PER_EMAIL) {
-    throw new ServiceError(400, `Attach at most ${MAX_ADMIN_ATTACHMENTS_PER_EMAIL} files.`);
-  }
+  const attachments = await attachmentIdsFor(attachmentIds, actor.admin._id as Types.ObjectId, options.attachmentsOnEmail);
 
   let emailThread: ReturnType<typeof replyThread> = null;
   let replyTo: Types.ObjectId | undefined;
@@ -314,16 +340,9 @@ export async function prepareUserEmail(actor: AdminActor, input: UserEmailInput)
   };
 }
 
-export async function executeUserEmail(
-  actor: AdminActor,
-  prepared: PreparedUserEmail,
-  meta: SendMeta = {},
-  hooks: EmailSendHooks = {},
-): Promise<UserEmailResult> {
-  assertPermission(actor, Permission.EmailUsers);
+async function recheckUserThread(prepared: PreparedUserEmail) {
   const email = prepared.email;
-
-  const user = await User.findById(prepared.userId, { _id: 1 }).lean();
+  const user = await User.findById(prepared.userId, { _id: 1, email: 1 }).lean();
   if (!user) throw new ServiceError(404, 'User not found.');
 
   if (email.replyToEmailId) {
@@ -344,6 +363,20 @@ export async function executeUserEmail(
     }
     if (!auth.inviteMessageId) throw new ServiceError(409, NO_THREAD_ONBOARDING, 'no_thread');
   }
+
+  return user;
+}
+
+export async function executeUserEmail(
+  actor: AdminActor,
+  prepared: PreparedUserEmail,
+  meta: SendMeta = {},
+  hooks: EmailSendHooks = {},
+): Promise<UserEmailResult> {
+  assertPermission(actor, Permission.EmailUsers);
+  const email = prepared.email;
+
+  const user = await recheckUserThread(prepared);
 
   const when = scheduledFor(email.scheduledAt);
 
@@ -536,6 +569,12 @@ export async function sendSeparately(
       scheduledAt: input.when,
       batchId,
       batchTitle: input.title,
+      batchTemplate: {
+        subtitle: input.subtitle,
+        contentMarkdown: input.contentMarkdown,
+        cc: input.cc,
+        attachments: options.attachments?.length ? options.attachments : undefined,
+      },
       userGroup: options.userGroup,
       createdBy: adminId,
       createdVia: options.createdVia,
@@ -1642,4 +1681,865 @@ export async function getEmailForGroup(actor: AdminActor, groupId: string, email
   const owner = email?.user ?? email?.recipients?.[0];
   if (!email || !owner) throw new ServiceError(404, 'Email not found.');
   return getEmailForUser(actor, String(owner), emailId);
+}
+
+const EDIT_SENT_OR_CANCELLED = 'This email has already been sent or cancelled and can no longer be edited.';
+const EDIT_BEING_SENT = 'This email is being sent right now and can no longer be edited.';
+const EDIT_FAILED = 'This email could not be sent and can no longer be edited. Send it again as a new email.';
+const EDIT_NO_MARKDOWN =
+  'This email was written before editing was possible, so it cannot be edited. Cancel it and send a new one.';
+const EDIT_PERSONALISED_LEGACY =
+  'This group email was personalised for each person before editing was possible, so it cannot be edited. Cancel it and send a new one.';
+const EDIT_SCHEDULE_REQUIRED = 'Choose when to send it. A scheduled email needs a time in the future.';
+
+export interface EditableAttachment {
+  id: string;
+  name: string;
+  sizeBytes: number;
+}
+
+export interface EditableEmail {
+  kind: 'user' | 'combined' | 'batch';
+  id: string;
+  userId: string | null;
+  groupId: string | null;
+  title: string;
+  subtitle: string | null;
+  contentMarkdown: string;
+  cc: string[];
+  bcc: string[];
+  attachments: EditableAttachment[];
+  scheduledAt: Date;
+  replyTo: { kind: 'email' | 'onboarding'; id: string; subject: string | null } | null;
+  addressing: CombinedAddressing | null;
+  recipients: number;
+  pending: number;
+  people: EditablePerson[];
+  fields: Array<{ key: string; label: string }>;
+}
+
+export interface EditablePerson {
+  id: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  values: Record<string, string>;
+}
+
+function editablePerson(user: Recipient, values: Record<string, string> = {}): EditablePerson {
+  return { id: String(user._id), firstName: user.firstName ?? '', lastName: user.lastName ?? '', email: user.email ?? '', values };
+}
+
+export interface EmailUpdateResult {
+  id: string;
+  updated: true;
+  scheduledAt: Date;
+}
+
+export interface BatchUpdateResult {
+  batchId: string;
+  total: number;
+  updated: number;
+  notUpdated: number;
+  scheduledAt: Date;
+}
+
+type EditState = { status: ScheduledEmailStatus; lockedUntil?: Date | null };
+
+function editRefusal(email: EditState, now = new Date()): ServiceError | null {
+  if (email.status === ScheduledEmailStatus.Pending) {
+    return email.lockedUntil && email.lockedUntil.getTime() > now.getTime()
+      ? new ServiceError(409, EDIT_BEING_SENT, 'not_editable')
+      : null;
+  }
+  return new ServiceError(409, email.status === ScheduledEmailStatus.Failed ? EDIT_FAILED : EDIT_SENT_OR_CANCELLED, 'not_editable');
+}
+
+function assertEditable(email: EditState): void {
+  const refusal = editRefusal(email);
+  if (refusal) throw refusal;
+}
+
+async function editConflict(filter: Record<string, unknown>): Promise<ServiceError> {
+  const current = await ScheduledEmail.findOne(filter, { status: 1, lockedUntil: 1 }).lean();
+  if (!current) return new ServiceError(404, 'Email not found.');
+  return editRefusal(current) ?? new ServiceError(409, EDIT_BEING_SENT, 'not_editable');
+}
+
+function requireSchedule(iso: string | undefined): void {
+  if (!iso) throw new ServiceError(400, EDIT_SCHEDULE_REQUIRED, 'schedule_required');
+}
+
+function requiredWhen(iso: string | undefined): Date {
+  const when = scheduledFor(iso);
+  if (!when) throw new ServiceError(400, EDIT_SCHEDULE_REQUIRED, 'schedule_required');
+  return when;
+}
+
+async function attachmentSummaries(ids: Array<Types.ObjectId | string> | undefined): Promise<EditableAttachment[]> {
+  if (!ids?.length) return [];
+  const docs = await AdminAttachment.find({ _id: { $in: ids } }, { originalName: 1, sizeBytes: 1 }).lean();
+  const byId = new Map(docs.map((doc) => [String(doc._id), doc]));
+  return ids
+    .map(String)
+    .filter((id) => byId.has(id))
+    .map((id) => ({ id, name: byId.get(id)!.originalName, sizeBytes: byId.get(id)!.sizeBytes }));
+}
+
+function updateOps(fields: Record<string, unknown>): { $set: Record<string, unknown>; $unset?: Record<string, 1> } {
+  const $set: Record<string, unknown> = {};
+  const $unset: Record<string, 1> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (value === undefined || value === null || (Array.isArray(value) && !value.length)) $unset[key] = 1;
+    else $set[key] = value;
+  }
+  return Object.keys($unset).length ? { $set, $unset } : { $set };
+}
+
+function comparable(value: unknown): string {
+  if (value instanceof Date) return value.toISOString();
+  if (Array.isArray(value)) return value.length ? JSON.stringify(value.map(String)) : 'null';
+  if (value === undefined || value === null || value === '') return 'null';
+  return JSON.stringify(String(value));
+}
+
+interface EditSnapshot {
+  title?: string;
+  subtitle?: string;
+  content?: string;
+  cc?: string[];
+  bcc?: string[];
+  attachments?: Array<Types.ObjectId | string>;
+  scheduledAt?: Date;
+  thread?: unknown;
+  addressing?: string;
+}
+
+function changedFields(previous: EditSnapshot, next: EditSnapshot): string[] {
+  return (['title', 'subtitle', 'content', 'cc', 'bcc', 'attachments', 'scheduledAt', 'thread', 'addressing'] as const).filter(
+    (key) => comparable(previous[key]) !== comparable(next[key]),
+  );
+}
+
+function attachmentDelta(previous: Array<Types.ObjectId | string> | undefined, next: Array<Types.ObjectId | string>) {
+  const before = new Set((previous ?? []).map(String));
+  const after = new Set(next.map(String));
+  return {
+    attachmentsAdded: [...after].filter((id) => !before.has(id)).length,
+    attachmentsRemoved: [...before].filter((id) => !after.has(id)).length,
+  };
+}
+
+async function auditEmailEdit(
+  actor: AdminActor,
+  target: { type: string; id: string; label?: string },
+  meta: Record<string, unknown>,
+): Promise<void> {
+  await recordAudit({
+    action: AuditAction.ScheduledEmailUpdated,
+    actor: adminActor(actor.admin, actor.via),
+    target,
+    ip: actor.context?.ip,
+    userAgent: actor.context?.userAgent,
+    meta,
+  });
+}
+
+function threadKey(email: { replyTo?: unknown; onboardingAuth?: unknown; inReplyTo?: string }): string | undefined {
+  if (email.onboardingAuth) return `onboarding:${String(email.onboardingAuth)}`;
+  if (email.replyTo) return `email:${String(email.replyTo)}`;
+  return email.inReplyTo;
+}
+
+async function findUserEmailForEdit(userId: string, emailId: string) {
+  const email = await ScheduledEmail.findOne({ _id: emailId, user: userId }).lean();
+  if (email) return email;
+  const combined = await ScheduledEmail.exists({ _id: emailId, recipients: userId });
+  throw new ServiceError(
+    combined ? 409 : 404,
+    combined ? "This email goes to a whole group in one message. Edit it from the group's page." : 'Email not found.',
+  );
+}
+
+export async function getEditableUserEmail(actor: AdminActor, userId: string, emailId: string): Promise<EditableEmail> {
+  assertPermission(actor, Permission.EmailUsers);
+  assertObjectId(userId, emailId);
+
+  const email = await findUserEmailForEdit(userId, emailId);
+  assertEditable(email);
+  if (typeof email.contentMarkdown !== 'string') throw new ServiceError(409, EDIT_NO_MARKDOWN, 'not_editable');
+
+  let replyTo: EditableEmail['replyTo'] = null;
+  if (email.onboardingAuth) {
+    const auth = await OnboardingAuth.findById(email.onboardingAuth, { inviteSubject: 1 }).lean();
+    replyTo = { kind: 'onboarding', id: String(email.onboardingAuth), subject: auth?.inviteSubject ?? null };
+  } else if (email.replyTo) {
+    const parent = await ScheduledEmail.findById(email.replyTo, { title: 1, subject: 1 }).lean();
+    replyTo = { kind: 'email', id: String(email.replyTo), subject: parent ? parent.subject || parent.title : null };
+  }
+
+  const person = await User.findById(email.user, { firstName: 1, lastName: 1, email: 1 }).lean();
+
+  return {
+    kind: 'user',
+    id: String(email._id),
+    userId: String(email.user),
+    groupId: email.userGroup ? String(email.userGroup) : null,
+    title: email.title,
+    subtitle: email.subtitle ?? null,
+    contentMarkdown: email.contentMarkdown,
+    cc: email.cc ?? [],
+    bcc: email.bcc ?? [],
+    attachments: await attachmentSummaries(email.attachments),
+    scheduledAt: email.scheduledAt,
+    replyTo,
+    addressing: null,
+    recipients: 1,
+    pending: 1,
+    people: person ? [editablePerson(person)] : [],
+    fields: [],
+  };
+}
+
+export interface UserEmailUpdateInput extends UserEmailInput {
+  emailId: string;
+}
+
+export interface PreparedUserEmailUpdate {
+  kind: 'user_update';
+  emailId: string;
+  prepared: PreparedUserEmail;
+}
+
+export async function prepareUserEmailUpdate(actor: AdminActor, input: UserEmailUpdateInput): Promise<PreparedUserEmailUpdate> {
+  assertPermission(actor, Permission.EmailUsers);
+  assertObjectId(input.userId, input.emailId);
+
+  const email = await findUserEmailForEdit(input.userId, input.emailId);
+  assertEditable(email);
+
+  const prepared = await prepareUserEmail(actor, input, { attachmentsOnEmail: email.attachments ?? [] });
+  requireSchedule(prepared.email.scheduledAt);
+
+  return { kind: 'user_update', emailId: String(email._id), prepared };
+}
+
+export async function executeUserEmailUpdate(
+  actor: AdminActor,
+  update: PreparedUserEmailUpdate,
+  meta: SendMeta = {},
+  hooks: EmailSendHooks = {},
+): Promise<EmailUpdateResult> {
+  assertPermission(actor, Permission.EmailUsers);
+  const prepared = update.prepared;
+  const email = prepared.email;
+
+  const user = await recheckUserThread(prepared);
+  const when = requiredWhen(email.scheduledAt);
+  const attachments = email.attachmentIds.map((attachmentId) => new Types.ObjectId(attachmentId));
+  const replyTo = email.replyToEmailId ? new Types.ObjectId(email.replyToEmailId) : undefined;
+  const onboardingAuth = email.onboardingId ? new Types.ObjectId(email.onboardingId) : undefined;
+
+  await hooks.beforeIrreversible?.();
+
+  const filter = { _id: update.emailId, user: user._id };
+  const previous = await ScheduledEmail.findOneAndUpdate(
+    { ...filter, status: ScheduledEmailStatus.Pending, ...notLockedFilter(new Date()) },
+    updateOps({
+      title: email.title,
+      subject: email.subject,
+      subtitle: email.subtitle,
+      contentHtml: email.contentHtml,
+      contentMarkdown: email.contentMarkdown,
+      cc: email.cc,
+      bcc: email.bcc,
+      onboardingAuth,
+      inReplyTo: email.inReplyTo,
+      references: email.references,
+      replyTo,
+      attachments,
+      scheduledAt: when,
+      attempts: 0,
+      lastError: undefined,
+    }),
+    { returnDocument: 'before' },
+  ).lean();
+  if (!previous) throw await editConflict(filter);
+
+  await auditEmailEdit(actor, { type: 'scheduled_email', id: update.emailId, label: user.email }, {
+    kind: 'user',
+    userId: prepared.userId,
+    changed: changedFields(
+      {
+        title: previous.title,
+        subtitle: previous.subtitle,
+        content: previous.contentMarkdown ?? previous.contentHtml,
+        cc: previous.cc,
+        bcc: previous.bcc,
+        attachments: previous.attachments,
+        scheduledAt: previous.scheduledAt,
+        thread: threadKey(previous),
+      },
+      {
+        title: email.title,
+        subtitle: email.subtitle,
+        content: email.contentMarkdown ?? email.contentHtml,
+        cc: email.cc,
+        bcc: email.bcc,
+        attachments,
+        scheduledAt: when,
+        thread: threadKey({ replyTo, onboardingAuth, inReplyTo: email.inReplyTo }),
+      },
+    ),
+    scheduledAt: when.toISOString(),
+    ...attachmentDelta(previous.attachments, attachments),
+    ...(meta.via === 'ai' ? { via: 'ai' } : {}),
+  });
+
+  return { id: update.emailId, updated: true, scheduledAt: when };
+}
+
+async function findGroupEmailForEdit(groupId: string, emailId: string) {
+  const email = await ScheduledEmail.findOne({ _id: emailId, userGroup: groupId, recipients: { $exists: true } })
+    .populate<{ recipients: IUser[] }>('recipients', 'firstName lastName email')
+    .lean();
+  if (!email) throw new ServiceError(404, 'Email not found.');
+  return email;
+}
+
+export async function getEditableGroupEmail(actor: AdminActor, groupId: string, emailId: string): Promise<EditableEmail> {
+  assertPermission(actor, Permission.EmailUsers);
+  assertObjectId(groupId, emailId);
+
+  const email = await findGroupEmailForEdit(groupId, emailId);
+  assertEditable(email);
+  if (typeof email.contentMarkdown !== 'string') throw new ServiceError(409, EDIT_NO_MARKDOWN, 'not_editable');
+
+  return {
+    kind: 'combined',
+    id: String(email._id),
+    userId: null,
+    groupId,
+    title: email.title,
+    subtitle: email.subtitle ?? null,
+    contentMarkdown: email.contentMarkdown,
+    cc: email.cc ?? [],
+    bcc: email.bcc ?? [],
+    attachments: await attachmentSummaries(email.attachments),
+    scheduledAt: email.scheduledAt,
+    replyTo: email.replyTo ? { kind: 'email', id: String(email.replyTo), subject: email.subject ?? null } : null,
+    addressing: email.addressing === CombinedAddressing.Bcc ? CombinedAddressing.Bcc : CombinedAddressing.To,
+    recipients: email.recipients?.length ?? 0,
+    pending: 1,
+    people: (email.recipients ?? []).filter((person) => person?.email).map((person) => editablePerson(person)),
+    fields: [],
+  };
+}
+
+export interface GroupEmailUpdateInput extends EmailContentInput {
+  groupId: string;
+  emailId: string;
+  addressing?: string;
+  title?: string;
+  subtitle?: string;
+  cc?: string | string[];
+  bcc?: string | string[];
+  scheduledAt?: string;
+  sendAt?: string;
+  attachmentIds?: unknown;
+}
+
+export interface PreparedGroupEmailUpdate {
+  kind: 'combined_update';
+  groupId: string;
+  groupName: string;
+  emailId: string;
+  addressing: CombinedAddressing;
+  compose: {
+    title: string;
+    subtitle?: string;
+    contentHtml: string;
+    contentMarkdown?: string;
+    cc?: string[];
+    bcc?: string[];
+    scheduledAt: string;
+  };
+  attachmentIds: string[];
+  recipients: PreparedGroupRecipient[];
+  sample: RenderedEmail;
+}
+
+export async function prepareGroupEmailUpdate(actor: AdminActor, input: GroupEmailUpdateInput): Promise<PreparedGroupEmailUpdate> {
+  assertPermission(actor, Permission.EmailUsers);
+  assertObjectId(input.groupId, input.emailId);
+
+  const email = await findGroupEmailForEdit(input.groupId, input.emailId);
+  assertEditable(email);
+
+  if (input.addressing !== undefined && input.addressing !== CombinedAddressing.To && input.addressing !== CombinedAddressing.Bcc) {
+    throw new ServiceError(400, 'Invalid addressing option.');
+  }
+  const addressing = (input.addressing ?? email.addressing) === CombinedAddressing.Bcc ? CombinedAddressing.Bcc : CombinedAddressing.To;
+
+  const group = await UserGroup.findById(input.groupId, { name: 1 }).lean();
+  if (!group) throw new ServiceError(404, 'Group not found.');
+
+  const { content, contentMarkdown } = await resolveContent(input);
+  const parsed = parseCompose(
+    { title: input.title, subtitle: input.subtitle, content, contentMarkdown, cc: input.cc, bcc: input.bcc, scheduledAt: input.scheduledAt },
+    false,
+  );
+  if ('error' in parsed) throw new ServiceError(400, parsed.error, parsed.reason);
+  if (input.sendAt !== undefined && input.sendAt !== null && input.sendAt !== '') {
+    parsed.input.when = scheduleFrom({ sendAt: input.sendAt });
+  }
+  const compose = parsed.input;
+  requireSchedule(compose.when?.toISOString());
+
+  const attachments = await attachmentIdsFor(input.attachmentIds, actor.admin._id as Types.ObjectId, email.attachments ?? []);
+
+  const members = (email.recipients ?? []).filter((person) => person?.email);
+  const people = members.map(addressOf);
+
+  return {
+    kind: 'combined_update',
+    groupId: input.groupId,
+    groupName: group.name,
+    emailId: String(email._id),
+    addressing,
+    compose: {
+      title: compose.title,
+      subtitle: compose.subtitle,
+      contentHtml: compose.contentHtml,
+      contentMarkdown: compose.contentMarkdown,
+      cc: compose.cc,
+      bcc: compose.bcc,
+      scheduledAt: compose.when!.toISOString(),
+    },
+    attachmentIds: attachments.map(String),
+    recipients: members.map((member) => ({
+      userId: String(member._id),
+      name: personName(member, String(member._id)),
+      email: member.email,
+      cc: compose.cc ?? [],
+    })),
+    sample: renderMessage(
+      people,
+      addressing === CombinedAddressing.Bcc ? getSenderByCompany(Company.NKSR) : undefined,
+      { ...compose, subject: email.subject, inReplyTo: email.inReplyTo },
+      compose.when,
+    ),
+  };
+}
+
+export async function executeGroupEmailUpdate(
+  actor: AdminActor,
+  update: PreparedGroupEmailUpdate,
+  meta: SendMeta = {},
+  hooks: EmailSendHooks = {},
+): Promise<EmailUpdateResult> {
+  assertPermission(actor, Permission.EmailUsers);
+  const compose = update.compose;
+  const when = requiredWhen(compose.scheduledAt);
+  const attachments = update.attachmentIds.map((attachmentId) => new Types.ObjectId(attachmentId));
+
+  await hooks.beforeIrreversible?.();
+
+  const filter = { _id: update.emailId, userGroup: update.groupId, recipients: { $exists: true } };
+  const previous = await ScheduledEmail.findOneAndUpdate(
+    { ...filter, status: ScheduledEmailStatus.Pending, ...notLockedFilter(new Date()) },
+    updateOps({
+      title: compose.title,
+      subtitle: compose.subtitle,
+      contentHtml: compose.contentHtml,
+      contentMarkdown: compose.contentMarkdown,
+      cc: compose.cc,
+      bcc: compose.bcc,
+      addressing: update.addressing,
+      attachments,
+      scheduledAt: when,
+      attempts: 0,
+      lastError: undefined,
+    }),
+    { returnDocument: 'before' },
+  ).lean();
+  if (!previous) throw await editConflict(filter);
+
+  await auditEmailEdit(actor, { type: 'scheduled_email', id: update.emailId, label: update.groupName }, {
+    kind: 'combined',
+    groupId: update.groupId,
+    recipients: previous.recipients?.length ?? 0,
+    changed: changedFields(
+      {
+        title: previous.title,
+        subtitle: previous.subtitle,
+        content: previous.contentMarkdown ?? previous.contentHtml,
+        cc: previous.cc,
+        bcc: previous.bcc,
+        attachments: previous.attachments,
+        scheduledAt: previous.scheduledAt,
+        addressing: previous.addressing ?? CombinedAddressing.To,
+      },
+      {
+        title: compose.title,
+        subtitle: compose.subtitle,
+        content: compose.contentMarkdown ?? compose.contentHtml,
+        cc: compose.cc,
+        bcc: compose.bcc,
+        attachments,
+        scheduledAt: when,
+        addressing: update.addressing,
+      },
+    ),
+    scheduledAt: when.toISOString(),
+    ...attachmentDelta(previous.attachments, attachments),
+    ...(meta.via === 'ai' ? { via: 'ai' } : {}),
+  });
+
+  return { id: update.emailId, updated: true, scheduledAt: when };
+}
+
+type BatchCopy = IScheduledEmail & { _id: Types.ObjectId };
+
+interface BatchTemplateView {
+  title: string;
+  subtitle?: string;
+  contentMarkdown?: string;
+  cc: string[];
+  attachments: string[];
+}
+
+function intersect(lists: string[][], key: (value: string) => string = (value) => value): string[] {
+  if (!lists.length) return [];
+  const [first, ...rest] = lists;
+  const sets = rest.map((list) => new Set(list.map(key)));
+  return first.filter((value) => sets.every((set) => set.has(key(value))));
+}
+
+const addressKey = (address: string) => address.trim().toLowerCase();
+
+function legacyCommon(copies: BatchCopy[]): { cc: string[]; attachments: string[] } {
+  return {
+    cc: intersect(copies.map((copy) => copy.cc ?? []), addressKey),
+    attachments: intersect(copies.map((copy) => (copy.attachments ?? []).map(String))),
+  };
+}
+
+function batchTemplateOf(copies: BatchCopy[]): BatchTemplateView | null {
+  const withTemplate = copies
+    .filter((copy) => copy.batchTemplate)
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+  const latest = withTemplate[0];
+  if (latest?.batchTemplate) {
+    return {
+      title: latest.batchTitle ?? latest.title,
+      subtitle: latest.batchTemplate.subtitle || undefined,
+      contentMarkdown: latest.batchTemplate.contentMarkdown,
+      cc: latest.batchTemplate.cc ?? [],
+      attachments: (latest.batchTemplate.attachments ?? []).map(String),
+    };
+  }
+  const first = copies[0];
+  const identical = copies.every(
+    (copy) => copy.title === first.title && (copy.subtitle ?? '') === (first.subtitle ?? '') && copy.contentMarkdown === first.contentMarkdown,
+  );
+  if (!identical) return null;
+  return { title: first.title, subtitle: first.subtitle || undefined, contentMarkdown: first.contentMarkdown, ...legacyCommon(copies) };
+}
+
+function copyExtras(copy: BatchCopy, fallback: { cc: string[]; attachments: string[] }) {
+  const common = copy.batchTemplate
+    ? { cc: copy.batchTemplate.cc ?? [], attachments: (copy.batchTemplate.attachments ?? []).map(String) }
+    : fallback;
+  const commonCc = new Set(common.cc.map(addressKey));
+  const commonFiles = new Set(common.attachments);
+  return {
+    cc: (copy.cc ?? []).filter((address) => !commonCc.has(addressKey(address))),
+    attachments: (copy.attachments ?? []).map(String).filter((id) => !commonFiles.has(id)),
+  };
+}
+
+function assertBatchEditable(copies: BatchCopy[], editable: BatchCopy[]): void {
+  if (editable.length) return;
+  const pending = copies.some((copy) => copy.status === ScheduledEmailStatus.Pending);
+  throw new ServiceError(409, pending ? EDIT_BEING_SENT : EDIT_SENT_OR_CANCELLED, 'not_editable');
+}
+
+async function loadBatch(batchId: string) {
+  if (!Types.ObjectId.isValid(batchId)) throw new ServiceError(400, 'Invalid group email id.');
+  const copies = (await ScheduledEmail.find({ batchId }).lean()) as unknown as BatchCopy[];
+  if (!copies.length) throw new ServiceError(404, 'Group email not found.');
+  const now = new Date();
+  const editable = copies.filter((copy) => !editRefusal(copy, now));
+  assertBatchEditable(copies, editable);
+  const template = batchTemplateOf(editable);
+  if (!template) throw new ServiceError(409, EDIT_PERSONALISED_LEGACY, 'not_editable');
+  if (typeof template.contentMarkdown !== 'string') throw new ServiceError(409, EDIT_NO_MARKDOWN, 'not_editable');
+  return { copies, editable, template };
+}
+
+export async function getEditableBatch(actor: AdminActor, batchId: string): Promise<EditableEmail> {
+  assertPermission(actor, Permission.EmailUsers);
+  const { copies, editable, template } = await loadBatch(batchId);
+  const first = editable[0];
+  const threaded = editable.find((copy) => copy.replyTo);
+  const context = await batchContext(editable);
+  const people = editable
+    .map((copy) => context.byId.get(String(copy.user)))
+    .filter((user): user is Recipient => !!user)
+    .map((user) => editablePerson(user, context.fieldValues.get(String(user._id)) ?? {}));
+
+  return {
+    kind: 'batch',
+    id: batchId,
+    userId: null,
+    groupId: first.userGroup ? String(first.userGroup) : null,
+    title: template.title,
+    subtitle: template.subtitle ?? null,
+    contentMarkdown: template.contentMarkdown!,
+    cc: template.cc,
+    bcc: first.bcc ?? [],
+    attachments: await attachmentSummaries(template.attachments),
+    scheduledAt: new Date(Math.min(...editable.map((copy) => new Date(copy.scheduledAt).getTime()))),
+    replyTo: threaded ? { kind: 'email', id: String(threaded.replyTo), subject: threaded.subject ?? null } : null,
+    addressing: null,
+    recipients: copies.length,
+    pending: editable.length,
+    people,
+    fields: (context.group?.fields ?? []).map((field) => ({ key: field.key, label: field.label })),
+  };
+}
+
+export interface BatchUpdateInput extends EmailContentInput {
+  batchId: string;
+  title?: string;
+  subtitle?: string;
+  cc?: string | string[];
+  bcc?: string | string[];
+  scheduledAt?: string;
+  sendAt?: string;
+  attachmentIds?: unknown;
+}
+
+export interface PreparedBatchUpdate {
+  kind: 'batch_update';
+  batchId: string;
+  groupId: string | null;
+  groupName: string | null;
+  compose: {
+    title: string;
+    subtitle?: string;
+    contentHtml: string;
+    contentMarkdown?: string;
+    cc?: string[];
+    bcc?: string[];
+    scheduledAt: string;
+  };
+  attachmentIds: string[];
+  total: number;
+  pending: number;
+  recipients: PreparedGroupRecipient[];
+  sample: RenderedEmail;
+}
+
+type BatchGroup = { _id: unknown; name: string; fields: Array<{ key: string; label: string }>; memberValues?: Map<string, Map<string, string>> };
+
+async function batchContext(copies: BatchCopy[]) {
+  const groupId = copies.find((copy) => copy.userGroup)?.userGroup;
+  const group = groupId ? ((await UserGroup.findById(groupId).lean()) as unknown as BatchGroup | null) : null;
+  const userIds = copies.map((copy) => copy.user).filter(Boolean).map((id) => String(id));
+  const users = await User.find({ _id: { $in: userIds } }, { firstName: 1, lastName: 1, email: 1 }).lean();
+  const byId = new Map(users.map((user) => [String(user._id), user as Recipient]));
+  const fieldValues = new Map(users.map((user) => [String(user._id), group ? groupFieldValues(group, String(user._id)) : {}]));
+  return { groupId: groupId ? String(groupId) : null, group, byId, fieldValues };
+}
+
+function renderCopy(
+  copy: BatchCopy,
+  user: Recipient,
+  compose: ComposeInput,
+  attachments: string[],
+  fieldValues: Map<string, Record<string, string>>,
+  fallback: { cc: string[]; attachments: string[] },
+) {
+  const extras = copyExtras(copy, fallback);
+  const values = recipientValues(user, { fieldValues });
+  return {
+    title: fillText(compose.title, values),
+    subtitle: compose.subtitle ? fillText(compose.subtitle, values) : undefined,
+    contentHtml: fillContentHtml(compose.contentHtml, values).text,
+    contentMarkdown: compose.contentMarkdown ? fillText(compose.contentMarkdown, values) : compose.contentMarkdown,
+    cc: mergeCc(compose.cc, extras.cc, user.email),
+    attachments: [...attachments, ...extras.attachments.filter((id) => !attachments.includes(id))],
+  };
+}
+
+export async function prepareBatchUpdate(actor: AdminActor, input: BatchUpdateInput): Promise<PreparedBatchUpdate> {
+  assertPermission(actor, Permission.EmailUsers);
+  const { copies, editable, template } = await loadBatch(input.batchId);
+  const context = await batchContext(editable);
+  const fieldLabels = new Map((context.group?.fields ?? []).map((field) => [field.key, field.label]));
+
+  const { content, contentMarkdown } = await resolveContent(input);
+  const parsed = parseCompose(
+    { title: input.title, subtitle: input.subtitle, content, contentMarkdown, cc: input.cc, bcc: input.bcc, scheduledAt: input.scheduledAt },
+    true,
+    [...EMAIL_PLACEHOLDERS, ...fieldLabels.keys()],
+  );
+  if ('error' in parsed) throw new ServiceError(400, parsed.error, parsed.reason);
+  if (input.sendAt !== undefined && input.sendAt !== null && input.sendAt !== '') {
+    parsed.input.when = scheduleFrom({ sendAt: input.sendAt });
+  }
+  const compose = parsed.input;
+  requireSchedule(compose.when?.toISOString());
+
+  const onEmails = [...new Set([...template.attachments, ...editable.flatMap((copy) => (copy.attachments ?? []).map(String))])];
+  const attachments = (await attachmentIdsFor(input.attachmentIds, actor.admin._id as Types.ObjectId, onEmails)).map(String);
+
+  const fallback = legacyCommon(editable);
+  const people = editable
+    .map((copy) => ({ copy, user: context.byId.get(String(copy.user)) }))
+    .filter((entry): entry is { copy: BatchCopy; user: Recipient } => !!entry.user);
+
+  const tooMany = people.some(
+    ({ copy }) => attachments.length + copyExtras(copy, fallback).attachments.filter((id) => !attachments.includes(id)).length > MAX_ADMIN_ATTACHMENTS_PER_EMAIL,
+  );
+  if (tooMany) throw new ServiceError(400, `Each email can have at most ${MAX_ADMIN_ATTACHMENTS_PER_EMAIL} attachments.`);
+
+  const missing = missingFieldValues(people.map((entry) => entry.user), compose, { fieldValues: context.fieldValues }, fieldLabels);
+  if (missing.length) throw new ServiceError(400, missingValuesMessage(missing), 'missing_values', { missing });
+
+  const rendered = people.map(({ copy, user }) => ({ copy, user, email: renderCopy(copy, user, compose, attachments, context.fieldValues, fallback) }));
+  const first = rendered[0];
+
+  return {
+    kind: 'batch_update',
+    batchId: input.batchId,
+    groupId: context.groupId,
+    groupName: context.group?.name ?? null,
+    compose: {
+      title: compose.title,
+      subtitle: compose.subtitle,
+      contentHtml: compose.contentHtml,
+      contentMarkdown: compose.contentMarkdown,
+      cc: compose.cc,
+      bcc: compose.bcc,
+      scheduledAt: compose.when!.toISOString(),
+    },
+    attachmentIds: attachments,
+    total: copies.length,
+    pending: editable.length,
+    recipients: rendered.map(({ user, email }) => ({
+      userId: String(user._id),
+      name: personName(user, String(user._id)),
+      email: user.email ?? '',
+      cc: email.cc ?? [],
+    })),
+    sample: first
+      ? renderMessage(
+          [addressOf(first.user)],
+          undefined,
+          { ...first.email, bcc: compose.bcc, subject: first.copy.subject, inReplyTo: first.copy.inReplyTo },
+          compose.when,
+        )
+      : renderMessage([], undefined, { ...compose }, compose.when),
+  };
+}
+
+export async function executeBatchUpdate(
+  actor: AdminActor,
+  update: PreparedBatchUpdate,
+  meta: SendMeta = {},
+  hooks: EmailSendHooks = {},
+): Promise<BatchUpdateResult> {
+  assertPermission(actor, Permission.EmailUsers);
+  if (!Types.ObjectId.isValid(update.batchId)) throw new ServiceError(400, 'Invalid group email id.');
+  const batchId = new Types.ObjectId(update.batchId);
+  const when = requiredWhen(update.compose.scheduledAt);
+  const compose: ComposeInput = { ...update.compose, when };
+
+  const copies = (await ScheduledEmail.find({ batchId }).lean()) as unknown as BatchCopy[];
+  if (!copies.length) throw new ServiceError(404, 'Group email not found.');
+  const now = new Date();
+  const editable = copies.filter((copy) => !editRefusal(copy, now));
+  assertBatchEditable(copies, editable);
+  const context = await batchContext(editable);
+  const fallback = legacyCommon(editable);
+  const template = batchTemplateOf(editable);
+
+  await hooks.beforeIrreversible?.();
+
+  let updated = 0;
+  let previousScheduledAt: Date | undefined;
+  for (const copy of editable) {
+    const user = context.byId.get(String(copy.user));
+    if (!user) continue;
+    const email = renderCopy(copy, user, compose, update.attachmentIds, context.fieldValues, fallback);
+    const previous = await ScheduledEmail.findOneAndUpdate(
+      { _id: copy._id, batchId, status: ScheduledEmailStatus.Pending, ...notLockedFilter(new Date()) },
+      updateOps({
+        title: email.title,
+        subtitle: email.subtitle,
+        contentHtml: email.contentHtml,
+        contentMarkdown: email.contentMarkdown,
+        cc: email.cc,
+        bcc: compose.bcc,
+        attachments: email.attachments.map((id) => new Types.ObjectId(id)),
+        scheduledAt: when,
+        batchTitle: compose.title,
+        batchTemplate: {
+          subtitle: compose.subtitle,
+          contentMarkdown: compose.contentMarkdown,
+          cc: compose.cc?.length ? compose.cc : undefined,
+          attachments: update.attachmentIds.length ? update.attachmentIds.map((id) => new Types.ObjectId(id)) : undefined,
+        },
+        attempts: 0,
+        lastError: undefined,
+      }),
+      { returnDocument: 'before', projection: { scheduledAt: 1 } },
+    ).lean();
+    if (previous) {
+      updated += 1;
+      previousScheduledAt = previousScheduledAt ?? previous.scheduledAt;
+    }
+  }
+
+  const pending = await ScheduledEmail.countDocuments({ batchId, status: ScheduledEmailStatus.Pending });
+  if (!updated) {
+    throw new ServiceError(409, pending ? EDIT_BEING_SENT : EDIT_SENT_OR_CANCELLED, 'not_editable');
+  }
+
+  await auditEmailEdit(actor, { type: 'email_batch', id: update.batchId, label: update.groupName ?? undefined }, {
+    kind: 'batch',
+    groupId: update.groupId,
+    updated,
+    notUpdated: pending - updated,
+    changed: template
+      ? changedFields(
+          {
+            title: template.title,
+            subtitle: template.subtitle,
+            content: template.contentMarkdown,
+            cc: template.cc,
+            bcc: editable[0]?.bcc,
+            attachments: template.attachments,
+            scheduledAt: previousScheduledAt,
+          },
+          {
+            title: compose.title,
+            subtitle: compose.subtitle,
+            content: compose.contentMarkdown ?? compose.contentHtml,
+            cc: compose.cc,
+            bcc: compose.bcc,
+            attachments: update.attachmentIds,
+            scheduledAt: when,
+          },
+        )
+      : undefined,
+    scheduledAt: when.toISOString(),
+    ...(template ? attachmentDelta(template.attachments, update.attachmentIds) : {}),
+    ...(meta.via === 'ai' ? { via: 'ai' } : {}),
+  });
+
+  return { batchId: update.batchId, total: copies.length, updated, notUpdated: pending - updated, scheduledAt: when };
 }

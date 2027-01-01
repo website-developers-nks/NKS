@@ -6,16 +6,20 @@ import { ScheduledEmail, ScheduledEmailStatus } from '../../db/models/scheduled-
 import { ServiceError } from '../../services/admin/actor';
 import * as emailsService from '../../services/admin/emails.service';
 import {
+  EditableEmail,
   GroupHistoryItem,
   HistoryStatus,
+  PreparedBatchUpdate,
   PreparedGroupEmail,
+  PreparedGroupEmailUpdate,
   PreparedUserEmail,
+  PreparedUserEmailUpdate,
   RenderedEmail,
   UserHistoryItem,
 } from '../../services/admin/emails.service';
 import * as templatesService from '../../services/admin/templates.service';
 import { TEMPLATE_PERMISSIONS } from '../../services/admin/templates.service';
-import { consumeConfirmation, createConfirmation } from '../confirmations';
+import { SettledFailure, consumeConfirmation, createConfirmation } from '../confirmations';
 import { McpContext } from '../context';
 import { consumeSendQuota } from '../limits';
 import { ToolDef, ToolResult, defineTool } from '../tool-registry';
@@ -58,6 +62,15 @@ export const emailToolDeps = {
   cancelForUser: emailsService.cancelForUser,
   cancelForGroup: emailsService.cancelForGroup,
   cancelBatch: emailsService.cancelBatch,
+  getEditableUserEmail: emailsService.getEditableUserEmail,
+  getEditableGroupEmail: emailsService.getEditableGroupEmail,
+  getEditableBatch: emailsService.getEditableBatch,
+  prepareUserEmailUpdate: emailsService.prepareUserEmailUpdate,
+  executeUserEmailUpdate: emailsService.executeUserEmailUpdate,
+  prepareGroupEmailUpdate: emailsService.prepareGroupEmailUpdate,
+  executeGroupEmailUpdate: emailsService.executeGroupEmailUpdate,
+  prepareBatchUpdate: emailsService.prepareBatchUpdate,
+  executeBatchUpdate: emailsService.executeBatchUpdate,
   recoverForGroup: emailsService.recoverForGroup,
   consumeSendQuota,
 };
@@ -386,7 +399,7 @@ export const listSentEmailsTool = defineTool({
     'status filters by scheduled (waiting to be sent, including ones queued to go out within minutes), sent, failed or cancelled; for a group, an entry matches when any of its emails has that status.',
     'Returns id, subject, recipients summary, status, scheduled and sent time in UTC and IST, whether it is a reply, attachment count,',
     'replyable (can be replied to), missingThread (sent copies that cannot be replied to yet: run enable_replies) and via (ai or dashboard). Bodies are not included: use get_sent_email.',
-    'For a group, id is the batch id of separate emails or the email id of a combined email; use it as replyToId in preview_group_email, or with cancel_scheduled_email.',
+    'For a group, id is the batch id of separate emails or the email id of a combined email; use it as replyToId in preview_group_email, or with cancel_scheduled_email or preview_scheduled_email_update.',
   ].join(' '),
   scope: 'admin.read',
   anyOf: EMAIL,
@@ -1062,6 +1075,276 @@ export const cancelScheduledEmailTool = defineTool({
   },
 });
 
+type UpdateTarget =
+  | { kind: 'user'; userId: string; emailId: string }
+  | { kind: 'combined'; groupId: string; emailId: string }
+  | { kind: 'batch'; batchId: string };
+
+interface PreviewUpdateInput extends CancelInput {
+  title?: string;
+  body?: string;
+  subtitle?: string;
+  templateId?: string;
+  cc?: string[];
+  bcc?: string[];
+  sendAt?: string;
+  attachmentIds?: string[];
+  addressing?: 'to' | 'bcc';
+}
+
+type StoredUpdate =
+  | { kind: 'user'; aiAttachmentIds: string[]; update: PreparedUserEmailUpdate }
+  | { kind: 'combined'; aiAttachmentIds: string[]; update: PreparedGroupEmailUpdate }
+  | { kind: 'batch'; aiAttachmentIds: string[]; update: PreparedBatchUpdate };
+
+async function resolveUpdateTarget(input: CancelInput): Promise<UpdateTarget> {
+  if (input.batchId) return { kind: 'batch', batchId: input.batchId };
+  if (!input.emailId) throw new ServiceError(400, 'Give emailId (with a person or groupId) or batchId.', 'invalid_input');
+  if (input.groupId && !input.userId && !input.email) return { kind: 'combined', groupId: input.groupId, emailId: input.emailId };
+  return { kind: 'user', userId: await resolveUserId(input), emailId: input.emailId };
+}
+
+function editableFor(ctx: McpContext, target: UpdateTarget): Promise<EditableEmail> {
+  if (target.kind === 'batch') return emailToolDeps.getEditableBatch(ctx.actor, target.batchId);
+  if (target.kind === 'combined') return emailToolDeps.getEditableGroupEmail(ctx.actor, target.groupId, target.emailId);
+  return emailToolDeps.getEditableUserEmail(ctx.actor, target.userId, target.emailId);
+}
+
+async function updateAttachments(ctx: McpContext, input: PreviewUpdateInput, current: EditableEmail) {
+  const onEmail = current.attachments.map((file) => ({ attachmentId: file.id, name: file.name, size: file.sizeBytes }));
+  if (input.attachmentIds === undefined) return { ids: onEmail.map((file) => file.attachmentId), files: onEmail, added: [] as string[] };
+  const ids = [...new Set(input.attachmentIds)];
+  const kept = new Map(onEmail.map((file) => [file.attachmentId, file]));
+  const added = ids.filter((id) => !kept.has(id));
+  const addedFiles = new Map((await checkAiAttachments(ctx, added)).map((file) => [file.attachmentId, file]));
+  return { ids, files: ids.map((id) => kept.get(id) ?? addedFiles.get(id)!), added };
+}
+
+function updateContent(input: PreviewUpdateInput, current: EditableEmail) {
+  const body = input.body !== undefined && input.body.trim()
+    ? { markdown: input.body }
+    : input.templateId
+      ? { templateId: input.templateId }
+      : { markdown: current.contentMarkdown };
+  const schedule = input.sendAt !== undefined ? { sendAt: input.sendAt } : { scheduledAt: new Date(current.scheduledAt).toISOString() };
+  return {
+    title: input.title ?? current.title,
+    subtitle: input.subtitle !== undefined ? input.subtitle : current.subtitle ?? undefined,
+    ...body,
+    cc: notEmpty(input.cc ?? current.cc),
+    bcc: notEmpty(input.bcc ?? current.bcc),
+    ...schedule,
+  };
+}
+
+function updateNotIncluded(files: unknown[], compose: { cc?: string[]; bcc?: string[]; subtitle?: string }): string[] {
+  const items = files.length ? [] : [NO_ATTACHMENTS_LINE];
+  if (!compose.cc?.length) items.push('No CC');
+  if (!compose.bcc?.length) items.push('No BCC');
+  if (!compose.subtitle?.trim()) items.push('No subtitle');
+  return items;
+}
+
+export const previewScheduledEmailUpdateTool = defineTool({
+  name: 'preview_scheduled_email_update',
+  title: 'Preview changes to a scheduled email',
+  description: [
+    'Prepare changes to an email that is scheduled and not sent yet, and show exactly how it will look, without changing it.',
+    'Give emailId with the person\'s userId or email; or batchId (separate group emails: changes every copy still waiting, re-filling placeholders such as {{firstName}} for each person and keeping each person\'s own CC, files and thread); or groupId with emailId (a combined group email).',
+    'Only give what changes: anything left out stays as it is. cc, bcc or attachmentIds replace the whole list (an empty list removes them); an empty subtitle removes it.',
+    `sendAt moves it (ISO 8601 with an offset, e.g. ${SEND_AT_EXAMPLE}); it must stay in the future. The recipients and the conversation it replies in stay the same.`,
+    'New files must come from create_upload_link; files already on the email can be kept.',
+    'Emails already sent, cancelled, failed or being sent right now cannot be changed (reason not_editable). Use list_sent_emails with status scheduled to find them.',
+    'Returns the rendered email, recipients, attachments, schedule, notIncluded and a confirmationToken valid for 15 minutes. Show the preview to the user, and only after they agree call update_scheduled_email with the token.',
+  ].join(' '),
+  scope: 'admin.write',
+  anyOf: EMAIL,
+  input: {
+    emailId: objectId('email').optional().describe('The email id (from list_sent_emails).'),
+    ...userRef,
+    batchId: objectId('batch').optional().describe('Batch id of separate group emails (the id list_sent_emails shows for a separate group entry).'),
+    groupId: groupId.optional().describe('The group a combined email was sent to; give with emailId.'),
+    title: composeInput.title.optional(),
+    body: composeInput.body,
+    subtitle: composeInput.subtitle,
+    templateId: composeInput.templateId,
+    cc: composeInput.cc,
+    bcc: composeInput.bcc,
+    sendAt: z.string().max(64).optional().describe(`New send time, ISO 8601 with a timezone offset, e.g. ${SEND_AT_EXAMPLE}. Leave out to keep the current time.`),
+    attachmentIds: attachmentIdsInput,
+    addressing: z.enum(['to', 'bcc']).optional().describe('Combined group email only: to (members see each other) or bcc (members hidden).'),
+  },
+  output: {
+    kind: z.enum(['user', 'combined', 'batch']),
+    emailId: z.string().optional(),
+    batchId: z.string().optional(),
+    preview: previewOutput,
+    recipients: recipientsOutput,
+    recipientCount: z.number().int().describe('People who get the changed email.'),
+    attachments: attachedFilesOutput,
+    schedule: dateIST,
+    ...notIncludedShape,
+    ...confirmationShape,
+  },
+  annotations: PREVIEW_ANNOTATIONS,
+  audit: 'always',
+  handler: async (input: PreviewUpdateInput, ctx: McpContext) => {
+    const target = await resolveUpdateTarget(input);
+    if (input.addressing && target.kind !== 'combined') {
+      throw new ServiceError(400, 'addressing only applies to a combined group email.', 'invalid_input');
+    }
+    const current = await editableFor(ctx, target);
+    const files = await updateAttachments(ctx, input, current);
+    const content = updateContent(input, current);
+
+    let stored: StoredUpdate;
+    let rendered: RenderedEmail;
+    let recipientCount: number;
+    let scheduledAt: string;
+    let compose: { cc?: string[]; bcc?: string[]; subtitle?: string };
+    if (target.kind === 'user') {
+      const update = await emailToolDeps.prepareUserEmailUpdate(ctx.actor, {
+        userId: target.userId,
+        emailId: target.emailId,
+        ...content,
+        replyToEmailId: current.replyTo?.kind === 'email' ? current.replyTo.id : undefined,
+        onboardingId: current.replyTo?.kind === 'onboarding' ? current.replyTo.id : undefined,
+        attachmentIds: files.ids,
+      });
+      stored = { kind: 'user', aiAttachmentIds: files.added, update };
+      rendered = update.prepared.rendered;
+      recipientCount = 1;
+      scheduledAt = update.prepared.email.scheduledAt!;
+      compose = update.prepared.email;
+    } else if (target.kind === 'combined') {
+      const update = await emailToolDeps.prepareGroupEmailUpdate(ctx.actor, {
+        groupId: target.groupId,
+        emailId: target.emailId,
+        addressing: input.addressing,
+        ...content,
+        attachmentIds: files.ids,
+      });
+      stored = { kind: 'combined', aiAttachmentIds: files.added, update };
+      rendered = update.sample;
+      recipientCount = update.recipients.length;
+      scheduledAt = update.compose.scheduledAt;
+      compose = update.compose;
+    } else {
+      const update = await emailToolDeps.prepareBatchUpdate(ctx.actor, { batchId: target.batchId, ...content, attachmentIds: files.ids });
+      stored = { kind: 'batch', aiAttachmentIds: files.added, update };
+      rendered = update.sample;
+      recipientCount = update.recipients.length;
+      scheduledAt = update.compose.scheduledAt;
+      compose = update.compose;
+    }
+
+    const { confirmationToken, expiresAt } = await createConfirmation(ctx, 'update_scheduled_email', stored);
+    const notIncluded = updateNotIncluded(files.files, compose);
+    const structured: Record<string, unknown> = {
+      kind: target.kind,
+      preview: previewOf(rendered),
+      recipients: recipientsOf(rendered),
+      recipientCount,
+      attachments: files.files,
+      schedule: toDateIST(scheduledAt),
+      notIncluded,
+      confirmationToken,
+      expiresAt: toDateIST(expiresAt),
+    };
+    if (target.kind === 'batch') structured.batchId = target.batchId;
+    else structured.emailId = target.emailId;
+
+    const who = target.kind === 'user'
+      ? 'this email'
+      : target.kind === 'combined'
+        ? `this combined email to ${recipientCount} people`
+        : `the ${recipientCount} email(s) in this batch that have not been sent yet`;
+    const summary = [
+      `Preview of the changes to ${who}. Nothing has been changed yet.`,
+      ...(target.kind === 'batch' ? ['Sample (first person still waiting):'] : []),
+      ...renderedLines(rendered),
+      ...attachmentLines(files.files),
+      `Scheduled for: ${toDateIST(scheduledAt).ist}`,
+      ...notIncludedLines(notIncluded),
+      ...emailTextBlock(rendered),
+      `The confirmation token expires at ${toDateIST(expiresAt).ist}.`,
+      'Show this preview to the user and save the changes only after they confirm.',
+    ].join('\n');
+    return {
+      structured,
+      summary,
+      targetIds: [target.kind === 'batch' ? target.batchId : target.emailId],
+      counts: { recipients: recipientCount },
+    };
+  },
+});
+
+export const updateScheduledEmailTool = defineTool({
+  name: 'update_scheduled_email',
+  title: 'Save changes to a scheduled email',
+  description: [
+    'Save the changes prepared by preview_scheduled_email_update. The email stays scheduled; nothing is sent now.',
+    'Show the preview to the user first and call this only after they explicitly agree; never invent a token. The changes are taken from the preview; run the preview again to change anything.',
+    'Calling again with the same token after a success returns the same result without changing anything more.',
+    'If the email was sent, cancelled or started sending after the preview, nothing is changed and the result has reason not_editable.',
+    'For a batch, returns how many copies were changed (updated) and how many were already being sent (notUpdated).',
+  ].join(' '),
+  scope: 'admin.write',
+  anyOf: EMAIL,
+  input: { confirmationToken: confirmationTokenInput('preview_scheduled_email_update') },
+  output: {
+    kind: z.enum(['user', 'combined', 'batch']),
+    emailId: z.string().optional(),
+    batchId: z.string().optional(),
+    updated: z.number().int().describe('Emails changed by this call.'),
+    notUpdated: z.number().int().optional().describe('Batch only: copies still waiting that could not be changed because they were being sent.'),
+    scheduledAt: dateIST,
+  },
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  audit: 'always',
+  handler: async (input: { confirmationToken: string }, ctx: McpContext) => {
+    const result = await consumeConfirmation(
+      ctx,
+      'update_scheduled_email',
+      input.confirmationToken,
+      async (stored: StoredUpdate, markSent) => {
+        await recheckAttachments(ctx, stored.aiAttachmentIds);
+        const hooks = { beforeIrreversible: markSent };
+        const meta = sendMeta(ctx);
+        try {
+          if (stored.kind === 'batch') {
+            const saved = await emailToolDeps.executeBatchUpdate(ctx.actor, stored.update, meta, hooks);
+            return {
+              kind: 'batch',
+              batchId: saved.batchId,
+              updated: saved.updated,
+              notUpdated: saved.notUpdated,
+              scheduledAt: toDateIST(saved.scheduledAt),
+            };
+          }
+          const saved = stored.kind === 'combined'
+            ? await emailToolDeps.executeGroupEmailUpdate(ctx.actor, stored.update, meta, hooks)
+            : await emailToolDeps.executeUserEmailUpdate(ctx.actor, stored.update, meta, hooks);
+          return { kind: stored.kind, emailId: saved.id, updated: 1, scheduledAt: toDateIST(saved.scheduledAt) };
+        } catch (err) {
+          if (err instanceof ServiceError && (err.status === 404 || err.status === 409)) throw new SettledFailure(err);
+          throw err;
+        }
+      },
+    );
+    const r = result as Record<string, any>;
+    const summary = r.kind === 'batch'
+      ? `Updated ${r.updated} scheduled email(s) in the batch, now scheduled for ${r.scheduledAt?.ist}.${r.notUpdated ? ` ${r.notUpdated} could not be changed (being sent now).` : ''} Batch id ${r.batchId}.`
+      : `Updated the scheduled email ${r.emailId}. It is scheduled for ${r.scheduledAt?.ist}.`;
+    return {
+      structured: result,
+      summary,
+      targetIds: [String(r.batchId ?? r.emailId)],
+      counts: { updated: r.updated },
+    };
+  },
+});
+
 export const enableRepliesTool = defineTool({
   name: 'enable_replies',
   title: 'Enable replies to an old group email',
@@ -1106,5 +1389,7 @@ export const emailTools: ToolDef[] = [
   previewGroupEmailTool,
   sendGroupEmailTool,
   cancelScheduledEmailTool,
+  previewScheduledEmailUpdateTool,
+  updateScheduledEmailTool,
   enableRepliesTool,
 ];
